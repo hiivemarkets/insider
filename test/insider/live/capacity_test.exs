@@ -6,6 +6,7 @@ defmodule Insider.Live.CapacityTest do
 
   @moduletag :capture_log
 
+  alias Insider.Collector.Poller
   alias Insider.Collector.Session
   alias Insider.Collector.Session.Manager
   alias Insider.Live
@@ -42,8 +43,18 @@ defmodule Insider.Live.CapacityTest do
                "lease_ms" => 60_000
              })
 
-    # The Poller samples at once and then every second.
-    assert_eventually(fn -> receipts(id, "poller") != [] end)
+    # The Poller samples at once, one probe at a time, and records each
+    # probe's event as it finishes. Its first cycle is complete and it is
+    # quiesced, so it records nothing more: the flood is then the only
+    # writer, and the gap and `status` below count the same evictions.
+    poller_pid = :sys.get_state(:sys.get_state(Manager).active.pid).components.poller
+
+    assert_eventually(fn ->
+      match?({:ok, %{cycles_completed: cycles}} when cycles > 0, Poller.status(poller_pid))
+    end)
+
+    deadline = System.monotonic_time(:millisecond) + 5_000
+    assert {:ok, %{quiesced: true}} = Poller.quiesce(poller_pid, deadline, 5_000)
     poller = receipts(id, "poller")
     for count <- 1..3, do: :telemetry.execute(@tick, %{count: count}, %{})
     assert [_, _, _] = telemetry = receipts(id, "telemetry")
