@@ -18,7 +18,7 @@ landed in the cursor's place. A digest with `"since" => "start"` was
   `trends`, `mark`, `marks`, `timeline`, `mutations`, `changes`, `baseline`,
   `stop`, `amend`). In the cursor's place it is `invalid_cursor`; in the
   session id's or trace id's place it is `invalid_options` with `field`
-  naming the argument. The error gains two keys:
+  naming the argument. The error gains two keys (three with `hint_note`):
   - `signature`, such as `events_since(session_id, cursor, options)`;
   - `hint`, the corrected call, built from the map: the values it holds
     under a positional argument's name (`cursor`, `session_id` or
@@ -28,7 +28,14 @@ landed in the cursor's place. A digest with `"since" => "start"` was
     module that was called, `Insider.Live` or `Insider.Live.JSON`.
   Its `message` names the argument and the signature, in place of the
   code's general message. The hint echoes the caller's values, so it is
-  credential-masked like every other result. An `invalid_cursor` refused
+  credential-masked like every other result. It repeats only plain data
+  (string-keyed maps, keyword lists made maps, lists, strings, numbers,
+  booleans, nil); any other term shows as `"[UNRENDERABLE]"`, so nothing
+  inside a struct or tuple is echoed. The walk reads at most 128 entries,
+  4 levels and 1,024 bytes per string, and the hint at most 4,096 bytes;
+  past any bound it is the generic call (the given session id or cursor
+  when short, placeholders otherwise, and `%{}`) with `hint_note` saying
+  why. An `invalid_cursor` refused
   here keeps the code's `oldest_receipt` and `next_receipt` keys, `nil`,
   since no session was read.
 - The map form is never accepted as a second calling convention.

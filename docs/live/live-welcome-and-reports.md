@@ -410,7 +410,9 @@ and a report's `category`. An unknown option carries the options the operation t
 the argument. Either carries `signature`, such as `events_since(session_id, cursor, options)`, a
 `message` that names it, and `hint`, the corrected call built from the map:
 `Insider.Live.events_since("live-1", 4, %{})`, through the module that was called, with
-credentials masked.
+credentials masked. Only plain data is repeated: a struct, tuple, pid, function or reference shows
+as `"[UNRENDERABLE]"`. A map past 128 entries, 4 levels or 4,096 bytes of hint gives the
+generic call, such as `Insider.Live.events_since("live-1", 0, %{})`, with `hint_note`.
 
 **`component_unavailable`.** Each `component` and `reason` pair:
 

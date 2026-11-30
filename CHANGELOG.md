@@ -35,7 +35,9 @@ commands are calls they can run.
   `Insider.Live.events_since("live-1", 4, %{"limit" => 100})`. The same
   holds for a map in `trace/3`'s trace id and in the session id of every
   operation that takes one with options (`invalid_options`, `field`
-  naming the argument).
+  naming the argument). The hint is credential-masked, repeats only plain
+  data, and is bounded: past 128 entries or 4 levels it is the generic
+  call with `hint_note`.
 
 ### Added
 

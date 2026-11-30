@@ -58,6 +58,50 @@ defmodule Insider.Live.CallerFormTest do
       refute hint =~ "hunter2-secret"
     end
 
+    test "masks secrets nested in keyword lists, and never echoes a struct or a tuple" do
+      assert {:error, %{"hint" => hint}} =
+               Live.events_since("live-1", cursor: 0, view: [password: "review-secret"])
+
+      refute hint =~ "review-secret"
+      assert {:ok, _quoted} = Code.string_to_quoted(hint)
+
+      assert %{"error" => %{"hint" => json_hint}} =
+               Jason.decode!(
+                 Live.JSON.events_since("live-1", cursor: 0, view: [password: "review-secret"])
+               )
+
+      refute json_hint =~ "review-secret"
+
+      assert {:error, %{"hint" => hint}} =
+               Live.events_since("live-1", %{
+                 "cursor" => 0,
+                 "struct" => URI.parse("https://user:struct-secret@example.com"),
+                 "tuple" => {:token, "tuple-secret", 1},
+                 "pid" => self()
+               })
+
+      refute hint =~ "struct-secret"
+      refute hint =~ "tuple-secret"
+      refute hint =~ "#PID"
+      assert {:ok, _quoted} = Code.string_to_quoted(hint)
+    end
+
+    test "a very large map gives a bounded, generic hint, quickly" do
+      huge = Map.new(1..100_000, &{"key#{&1}", &1})
+
+      {microseconds, {:error, error}} =
+        :timer.tc(fn -> Live.events_since("live-1", Map.put(huge, "cursor", 4)) end)
+
+      assert microseconds < 500_000
+      assert error["code"] == "invalid_cursor"
+      assert error["hint"] == ~s|Insider.Live.events_since("live-1", 0, %{})|
+      assert error["hint_note"] =~ "too large"
+
+      deep = Enum.reduce(1..50, %{"cursor" => 4}, &%{"level#{&1}" => &2})
+      assert {:error, %{"hint_note" => _note, "hint" => hint}} = Live.events_since("live-1", deep)
+      assert byte_size(hint) < 200
+    end
+
     test "builds the hint from a keyword list, a mark cursor, and options given third" do
       assert {:error, %{"hint" => hint}} = Live.events_since("live-1", cursor: "mark", limit: 5)
       assert hint == ~s|Insider.Live.events_since("live-1", "mark", %{"limit" => 5})|
