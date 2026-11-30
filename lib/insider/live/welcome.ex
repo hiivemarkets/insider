@@ -1035,6 +1035,10 @@ defmodule Insider.Live.Welcome do
       {"invalid_input", "the cookie file does not contain one printable cookie"},
     "target_not_found" => {"error", "no node with that name is registered on the host"},
     "distribution_unavailable" => {"error", "this VM cannot start a hidden observer node"},
+    "distribution_cleanup_failed" =>
+      {"error",
+       "the observer could not stop its hidden node (details name the stage); this VM may still be distributed, " <>
+         "and the command's own result is not shown"},
     "connection_failed" =>
       {"error",
        "the target refused the connection (wrong cookie, or the host part differs from the node's own name)"},
@@ -1737,7 +1741,8 @@ defmodule Insider.Live.Welcome do
       {"--cookie-file",
        "PATH: a regular file, mode 0600 or stricter, holding the target's cookie", nil},
       {"--timeout-ms",
-       "INTEGER 1..60000 (default 5000): the bound on connecting and on each remote call", nil},
+       "INTEGER 1..60000 (default 5000): the bound on connecting, on each remote call, and on stopping distribution afterwards",
+       nil},
       {"--load",
        "no value: push this checkout's Insider into a target without Insider and start it, or start this build where it is loaded; never replaces another build (development, test or ci targets only)",
        nil},

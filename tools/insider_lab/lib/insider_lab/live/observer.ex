@@ -123,8 +123,10 @@ defmodule Insider.Lab.Live.Observer do
   end
 
   @doc """
-  Runs `work` with a connection to the target and always stops distribution:
-  it returns only once this VM is no longer a node.
+  Runs `work` with a connection to the target and always stops distribution.
+  It returns `work`'s result only once this VM is no longer a node; if
+  distribution does not stop within `timeout_ms`, or `:net_kernel.stop/0`
+  fails, it returns a `distribution_cleanup_failed` failure instead.
   """
   @spec with_target(target(), atom(), pos_integer(), (node() -> result)) :: result | failure()
         when result: term()
@@ -135,8 +137,12 @@ defmodule Insider.Lab.Live.Observer do
 
       try do
         with :ok <- connect(node, cookie, timeout_ms), do: work.(node)
-      after
-        stop_distribution(node)
+      catch
+        kind, reason ->
+          _stopped = stop_distribution(node, timeout_ms)
+          :erlang.raise(kind, reason, __STACKTRACE__)
+      else
+        result -> with :ok <- stop_distribution(node, timeout_ms), do: result
       end
     end
   end
@@ -188,33 +194,50 @@ defmodule Insider.Lab.Live.Observer do
   end
 
   @doc """
-  Disconnects `target`, stops distribution, and returns once this VM is no
-  longer a node.
+  Disconnects `target`, stops distribution, and returns `:ok` once this VM
+  is no longer a node, or a `distribution_cleanup_failed` failure if
+  `:net_kernel.stop/0` fails or this VM is still a node after `timeout_ms`.
 
   `:net_kernel.stop/0` returns once kernel_sup has taken net_sup down
   (killing it after one second), but the runtime clears `node()` only
   later, once net_kernel and every connection have exited, and then sends
   node subscribers a `nodedown` for this node's own name. A short-lived
   process subscribes and waits for it, so the caller's own subscriptions and
-  mailbox are left alone; a stop that fails exits rather than leaving this
-  VM distributed unnoticed.
+  mailbox are left alone. The failure's `"stage"` is `"stop"` (with the
+  error `:net_kernel.stop/0` returned), `"net_kernel"` (still running at
+  the deadline) or `"node_name"` (stopped, but the runtime still names this
+  VM).
   """
-  @spec stop_distribution(node()) :: :ok
-  def stop_distribution(target) do
+  @spec stop_distribution(node(), pos_integer()) :: :ok | failure()
+  def stop_distribution(target, timeout_ms) do
     observer = node()
 
-    fn ->
-      :ok = :net_kernel.monitor_nodes(true)
-      _disconnected = :erlang.disconnect_node(target)
-      :ok = :net_kernel.stop()
+    stopped =
+      bounded(
+        fn ->
+          :ok = :net_kernel.monitor_nodes(true)
+          _disconnected = :erlang.disconnect_node(target)
 
-      receive do
-        {:nodedown, ^observer} -> :ok
-      end
+          with :ok <- :net_kernel.stop() do
+            receive do
+              {:nodedown, ^observer} -> :ok
+            end
+          end
+        end,
+        timeout_ms
+      )
+
+    case stopped do
+      {:ok, :ok} -> :ok
+      {:ok, {:error, reason}} -> cleanup_failed("stop", reason_text(reason))
+      :timeout -> if Node.alive?(), do: cleanup_failed(still_running(), "timeout"), else: :ok
     end
-    |> Task.async()
-    |> Task.await(:infinity)
   end
+
+  defp still_running, do: if(Process.whereis(:net_kernel), do: "net_kernel", else: "node_name")
+
+  defp cleanup_failed(stage, reason),
+    do: {:error, "distribution_cleanup_failed", %{"stage" => stage, "reason" => reason}}
 
   defp bounded(fun, timeout_ms) do
     task = Task.async(fun)
@@ -260,7 +283,7 @@ defmodule Insider.Lab.Live.Observer do
       {:error, "remote_exception",
        %{
          "kind" => "erpc",
-         "reason" => erpc_reason(reason),
+         "reason" => reason_text(reason),
          "function" => describe_mfa(module, function, arguments)
        }}
   end
@@ -268,8 +291,9 @@ defmodule Insider.Lab.Live.Observer do
   defp exception_name(%module{__exception__: true}), do: inspect(module)
   defp exception_name(_reason), do: "erlang_error"
 
-  defp erpc_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
-  defp erpc_reason(_reason), do: "other"
+  # An atom reason is named; any other term is not echoed.
+  defp reason_text(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp reason_text(_reason), do: "other"
 
   # An operation called through `Insider.Live.Observed` is named as the
   # `Insider.Live` function it runs.

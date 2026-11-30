@@ -44,7 +44,12 @@ and releases follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   commands, such as a test calling `Insider.Lab.Live.CLI.run/3`, the
   command could return still distributed, and the next one fail with
   `distribution_unavailable` (`already_distributed`). The observer now
-  waits for the runtime's `nodedown` for its own node.
+  waits for the runtime's `nodedown` for its own node, for at most
+  `--timeout-ms`. If distribution does not stop by then, or
+  `:net_kernel.stop/0` fails, the command fails with the new observer error
+  `distribution_cleanup_failed` (exit 1, `details.stage` and
+  `details.reason`) instead of printing its result as if it had stopped
+  cleanly; before, a failed stop was ignored.
 
 ## [0.1.5] - 2026-11-30
 

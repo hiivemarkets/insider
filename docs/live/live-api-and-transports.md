@@ -249,7 +249,7 @@ The Lab's `mix insider.live` task, and `insider-lab live` in the escript, drive 
 1. The observer refuses a target whose host is not a loopback address, this machine's own host name, or a name that resolves only to loopback addresses.
 2. It reads the cookie from `--cookie-file`. The file must be a regular file with no group or other permission bits (`0600` or stricter). The observer never takes the cookie from argv or the environment and never prints it.
 3. It starts a hidden, uniquely named observer node that does not listen (`hidden: true, dist_listen: false`), so that it never registers with epmd. It connects to the one target and checks that the target runs the same Insider.
-4. Each call is an `:erpc` call bounded by `--timeout-ms` (default 5,000, at most 60,000). The observer prints one canonical JSON document and stops distribution again.
+4. Each call is an `:erpc` call bounded by `--timeout-ms` (default 5,000, at most 60,000). The observer stops distribution again, waiting up to `--timeout-ms` until this VM is no longer a node, and prints one canonical JSON document. If distribution does not stop in time, or `:net_kernel.stop/0` fails, that document is the `distribution_cleanup_failed` error instead of the command's result.
 
 The observer is development tooling. It grants no authority over a staging or production node, and `--load` cannot reach one.
 
@@ -544,7 +544,7 @@ Every document carries `schema` and `status`. In a `watch`, this holds for the `
 | Exit | Status | Codes |
 |---|---|---|
 | `0` | `ok` | none |
-| `1` | `error` | any target error, `target_not_found`, `distribution_unavailable`, `connection_failed`, `target_down`, `remote_exception`, `unexpected_response`, `load_failed`, `report_queue_unavailable`, `report_submit_failed`, `port_unavailable` |
+| `1` | `error` | any target error, `target_not_found`, `distribution_unavailable`, `distribution_cleanup_failed`, `connection_failed`, `target_down`, `remote_exception`, `unexpected_response`, `load_failed`, `report_queue_unavailable`, `report_submit_failed`, `port_unavailable` |
 | `3` | `unsupported` | `insider_missing`, `insider_version_mismatch`, `insider_not_started`, `load_refused`, `load_build_differs` |
 | `64` | `invalid_input` | `usage`, `invalid_options`, `invalid_node`, `non_loopback_host`, `non_loopback_bind`, `cookie_file_unreadable`, `cookie_file_permissions`, `cookie_file_invalid` |
 | `70` | `catastrophic` | `observer_failed`, or stdout could not be written |
@@ -562,6 +562,7 @@ The message of each observer error code:
 - `cookie_file_invalid`: "the cookie file does not contain one printable cookie"
 - `target_not_found`: "no node with that name is registered on the host"
 - `distribution_unavailable`: "this VM cannot start a hidden observer node"
+- `distribution_cleanup_failed`: "the observer could not stop its hidden node (details name the stage); this VM may still be distributed, and the command's own result is not shown". `details.stage` is `stop` (`:net_kernel.stop/0` returned the error in `details.reason`), `net_kernel` (still running after `--timeout-ms`) or `node_name` (stopped, but the runtime still names the VM); `details.reason` is `timeout` for the last two.
 - `connection_failed`: "the target refused the connection (wrong cookie, or the host part differs from the node's own name)"
 - `connect_timeout`: "connecting to the target timed out"
 - `rpc_timeout`: "a remote call timed out"

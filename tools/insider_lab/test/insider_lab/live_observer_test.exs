@@ -1598,10 +1598,15 @@ defmodule Insider.Lab.LiveObserverTest do
   end
 
   describe "distribution teardown" do
-    setup %{cookie: cookie} do
-      {_peer, node} = start_peer(cookie, [])
+    setup %{cookie: cookie, cookie_file: cookie_file} do
+      {_peer, node} = start_peer(cookie, insider: :started, environment: :development)
       {:ok, target} = Observer.parse_target(node)
-      {:ok, target: target}
+
+      {:ok,
+       node: node,
+       target: target,
+       target_node: String.to_atom(node),
+       reports: Path.join(Path.dirname(cookie_file), "reports")}
     end
 
     # :net_kernel.stop/0 returns once kernel_sup has taken net_sup down, and
@@ -1620,16 +1625,23 @@ defmodule Insider.Lab.LiveObserverTest do
       spawn(fn ->
         result =
           Observer.with_target(context.target, context.cookie, 10_000, fn connected ->
-            :ok = hold_net_kernel_after_disconnect(connected, owner, reference)
+            # net_sup is monitored before teardown can start, so the test
+            # sees how it went down however late it runs.
+            send(owner, {reference, :connected, Process.whereis(:net_sup), self()})
+            receive do: ({^reference, :monitored} -> :ok)
+            :ok = hold_net_kernel(connected, :answered, until_released(owner, reference))
             node()
           end)
 
         send(owner, {reference, :returned, result, node()})
       end)
 
+      assert_receive {^reference, :connected, net_sup, observer}, 10_000
+      net_sup = Process.monitor(net_sup)
+      send(observer, {reference, :monitored})
+
       assert_receive {^reference, :held, net_kernel}, 10_000
       on_exit(fn -> send(net_kernel, {reference, :release}) end)
-      net_sup = Process.monitor(:net_sup)
       assert_receive {:DOWN, ^net_sup, :process, _net_sup, :killed}, 5_000
 
       # net_kernel is held, so this VM is still a node and the observer must
@@ -1641,29 +1653,132 @@ defmodule Insider.Lab.LiveObserverTest do
       assert_receive {^reference, :returned, observer, :nonode@nohost}, 10_000
       assert "insider_observer_" <> _rest = Atom.to_string(observer)
     end
+
+    # net_kernel never answers the observer's disconnect, so distribution
+    # never stops: the command fails at its --timeout-ms (5 s by default)
+    # instead of waiting forever, and says this VM may still be a node. The
+    # 30 s bound only tells a command that returned from one that hangs.
+    test "a net_kernel that never stops fails the command at its deadline", context do
+      owner = self()
+      reference = make_ref()
+      hold = until_released(owner, reference)
+
+      notice = fn _authorization ->
+        :ok = hold_net_kernel(context.target_node, :received, hold)
+      end
+
+      spawn(fn ->
+        result = submit_holding(context, notice)
+        send(owner, {reference, :returned, result, node()})
+      end)
+
+      assert_receive {^reference, :held, net_kernel}, 30_000
+      on_exit(fn -> send(net_kernel, {reference, :release}) end)
+
+      assert_receive {^reference, :returned, {1, document}, still_named}, 30_000
+      assert document["status"] == "error"
+      assert document["error"]["code"] == "distribution_cleanup_failed"
+      assert document["error"]["details"] == %{"stage" => "net_kernel", "reason" => "timeout"}
+      # It reports the node it could not stop rather than a clean stop.
+      assert "insider_observer_" <> _rest = Atom.to_string(still_named)
+
+      send(net_kernel, {reference, :release})
+      assert Observer.stop_distribution(context.target_node, 5_000) == :ok
+      assert node() == :nonode@nohost
+    end
+
+    # Something else stops distribution while the observer disconnects (here
+    # a process net_kernel starts from the hook), so the observer's own
+    # :net_kernel.stop/0 finds nothing to stop and returns {:error, :not_found}.
+    @tag :capture_log
+    test "a failed :net_kernel.stop/0 fails the command", context do
+      owner = self()
+      reference = make_ref()
+
+      stop_elsewhere = fn ->
+        net_kernel = self()
+        spawn(fn -> send(net_kernel, {reference, :stopped, :net_kernel.stop()}) end)
+
+        receive do
+          {^reference, :stopped, stopped} -> send(owner, {reference, :stopped_elsewhere, stopped})
+        end
+      end
+
+      notice = fn _authorization ->
+        :ok = hold_net_kernel(context.target_node, :received, stop_elsewhere)
+      end
+
+      :ok = :net_kernel.monitor_nodes(true)
+      {status, document} = submit_holding(context, notice)
+
+      assert_received {^reference, :stopped_elsewhere, :ok}
+      assert status == 1
+      assert document["error"]["code"] == "distribution_cleanup_failed"
+      assert document["error"]["details"] == %{"stage" => "stop", "reason" => "not_found"}
+
+      # The other stop still takes this VM's name away once net_kernel exits.
+      assert_received {:nodeup, observer}
+      assert_receive {:nodedown, ^observer}, 10_000
+      :ok = :net_kernel.monitor_nodes(false)
+      assert node() == :nonode@nohost
+    end
   end
 
-  # Installs a debug hook in net_kernel that, once net_kernel has answered
-  # the disconnect of `target`, blocks it until `{reference, :release}`.
-  # net_kernel traps exits, so its supervisor's shutdown waits in its
-  # mailbox meanwhile.
-  defp hold_net_kernel_after_disconnect(target, owner, reference) do
-    hold = fn
+  # `reports submit --confirm` announces its authorization through `notice`
+  # from inside the command, while this VM is the observer node and before
+  # teardown starts: the point where a test installs its net_kernel hook.
+  defp submit_holding(context, notice) do
+    owner = self()
+    reference = make_ref()
+
+    status =
+      CLI.run(
+        ["reports", "submit", "--confirm" | target(context.node, context.cookie_file)],
+        fn bytes ->
+          send(owner, {reference, IO.iodata_to_binary(bytes)})
+          :ok
+        end,
+        reports_directory: context.reports,
+        notice: notice,
+        gh: fn arguments -> flunk("gh must not run: #{inspect(arguments)}") end
+      )
+
+    assert_received {^reference, line}
+    {status, Jason.decode!(line)}
+  end
+
+  # Installs a debug hook in net_kernel that runs `held` inside net_kernel
+  # when the disconnect of `target` arrives (`:received`) or once net_kernel
+  # has answered it (`:answered`). Meanwhile net_kernel handles nothing, and
+  # since it traps exits, its supervisor's shutdown waits in its mailbox.
+  defp hold_net_kernel(target, at, held) do
+    hook = fn
+      :armed, {:in, {:"$gen_call", _from, {:disconnect, ^target}}}, _state when at == :received ->
+        held.()
+        :done
+
       :armed, {:in, {:"$gen_call", _from, {:disconnect, ^target}}}, _state ->
         :answering
 
       :answering, {:out, _reply, _to, _reply_state}, _state ->
-        send(owner, {reference, :held, self()})
-
-        receive do
-          {^reference, :release} -> :done
-        end
+        held.()
+        :done
 
       phase, _event, _state ->
         phase
     end
 
-    :sys.install(:net_kernel, {hold, :armed})
+    :sys.install(:net_kernel, {hook, :armed})
+  end
+
+  defp until_released(owner, reference) do
+    fn ->
+      send(owner, {reference, :held, self()})
+
+      receive do
+        {^reference, :release} -> :ok
+      end
+    end
   end
 
   describe "the cleanup check" do
@@ -1685,7 +1800,7 @@ defmodule Insider.Lab.LiveObserverTest do
       # :net_kernel.stop/0 can return before node() is cleared, and the next
       # test would then read a distributed node; stop as the observer does,
       # which returns once this VM is no longer a node.
-      on_exit(fn -> Observer.stop_distribution(context.node) end)
+      on_exit(fn -> :ok = Observer.stop_distribution(context.node, 5_000) end)
 
       true = :erlang.set_cookie(context.node, context.cookie)
       true = Node.connect(context.node)
