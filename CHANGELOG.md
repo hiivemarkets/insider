@@ -34,6 +34,14 @@ and releases follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   could find both slots held by workers that had already finished. A call
   now returns once its worker has exited, and a worker killed for being
   late has given its slot back before the call answers `timeout`.
+- An observer command (`mix insider.live`, `insider-lab live` with
+  `--node`) now returns only once its VM is no longer a node. It stopped
+  distribution but returned as soon as `:net_kernel.stop/0` did, which can
+  be before the runtime clears `node()`, so in a VM that runs several
+  commands, such as a test calling `Insider.Lab.Live.CLI.run/3`, the
+  command could return still distributed, and the next one fail with
+  `distribution_unavailable` (`already_distributed`). The observer now
+  waits for the runtime's `nodedown` for its own node.
 
 ## [0.1.5] - 2026-11-30
 

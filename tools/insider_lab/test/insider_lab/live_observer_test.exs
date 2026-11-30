@@ -6,6 +6,7 @@ defmodule Insider.Lab.LiveObserverTest do
 
   alias Insider.Lab.Live.CLI
   alias Insider.Lab.Live.Help
+  alias Insider.Lab.Live.Observer
   alias Insider.Lab.Live.Watch
   alias Insider.Lab.LivePeer
 
@@ -1596,6 +1597,75 @@ defmodule Insider.Lab.LiveObserverTest do
     end
   end
 
+  describe "distribution teardown" do
+    setup %{cookie: cookie} do
+      {_peer, node} = start_peer(cookie, [])
+      {:ok, target} = Observer.parse_target(node)
+      {:ok, target: target}
+    end
+
+    # :net_kernel.stop/0 returns once kernel_sup has taken net_sup down, and
+    # kernel_sup kills net_sup when its 1 s shutdown deadline passes, but the
+    # runtime clears node() only after net_kernel itself, and every
+    # connection, has exited. A debug hook holds net_kernel just after it
+    # answers the observer's disconnect, so :net_kernel.stop/0 returns on that
+    # deadline while this VM is still a node. (`auth`, a child of net_sup,
+    # logs that it was killed with it.)
+    @tag :capture_log
+    test "with_target returns only once this VM is no longer a node, even if net_kernel stops late",
+         context do
+      owner = self()
+      reference = make_ref()
+
+      spawn(fn ->
+        result =
+          Observer.with_target(context.target, context.cookie, 10_000, fn connected ->
+            :ok = hold_net_kernel_after_disconnect(connected, owner, reference)
+            node()
+          end)
+
+        send(owner, {reference, :returned, result, node()})
+      end)
+
+      assert_receive {^reference, :held, net_kernel}, 10_000
+      on_exit(fn -> send(net_kernel, {reference, :release}) end)
+      net_sup = Process.monitor(:net_sup)
+      assert_receive {:DOWN, ^net_sup, :process, _net_sup, :killed}, 5_000
+
+      # net_kernel is held, so this VM is still a node and the observer must
+      # not have returned. A longer wait could only miss an early return; it
+      # cannot fail an observer that waits.
+      refute_receive {^reference, :returned, _result, _node}, 200
+
+      send(net_kernel, {reference, :release})
+      assert_receive {^reference, :returned, observer, :nonode@nohost}, 10_000
+      assert "insider_observer_" <> _rest = Atom.to_string(observer)
+    end
+  end
+
+  # Installs a debug hook in net_kernel that, once net_kernel has answered
+  # the disconnect of `target`, blocks it until `{reference, :release}`.
+  # net_kernel traps exits, so its supervisor's shutdown waits in its
+  # mailbox meanwhile.
+  defp hold_net_kernel_after_disconnect(target, owner, reference) do
+    hold = fn
+      :armed, {:in, {:"$gen_call", _from, {:disconnect, ^target}}}, _state ->
+        :answering
+
+      :answering, {:out, _reply, _to, _reply_state}, _state ->
+        send(owner, {reference, :held, self()})
+
+        receive do
+          {^reference, :release} -> :done
+        end
+
+      phase, _event, _state ->
+        phase
+    end
+
+    :sys.install(:net_kernel, {hold, :armed})
+  end
+
   describe "the cleanup check" do
     # The check itself must not pass when it cannot tell: a watcher that does
     # not answer fails it, and only a stopped peer has no observers left.
@@ -1612,15 +1682,10 @@ defmodule Insider.Lab.LiveObserverTest do
           hidden: true
         })
 
-      # With a connection still up, :net_kernel.stop/0 can return before
-      # node() is cleared (9 of 80 times in a local probe), and the next test
-      # then reads a distributed node. Disconnect first, as the observer
-      # does, and wait until this VM is no longer distributed.
-      on_exit(fn ->
-        _disconnected = :erlang.disconnect_node(context.node)
-        _stopped = :net_kernel.stop()
-        await_not_distributed(System.monotonic_time(:millisecond) + 5_000)
-      end)
+      # :net_kernel.stop/0 can return before node() is cleared, and the next
+      # test would then read a distributed node; stop as the observer does,
+      # which returns once this VM is no longer a node.
+      on_exit(fn -> Observer.stop_distribution(context.node) end)
 
       true = :erlang.set_cookie(context.node, context.cookie)
       true = Node.connect(context.node)
@@ -1647,20 +1712,6 @@ defmodule Insider.Lab.LiveObserverTest do
   catch
     kind, reason when kind in [:error, :exit] and not is_struct(reason, ExUnit.AssertionError) ->
       {kind, reason}
-  end
-
-  defp await_not_distributed(deadline) do
-    cond do
-      not Node.alive?() ->
-        :ok
-
-      System.monotonic_time(:millisecond) >= deadline ->
-        flunk("this VM is still distributed as #{node()}")
-
-      true ->
-        Process.sleep(10)
-        await_not_distributed(deadline)
-    end
   end
 
   describe "refusals before any connection" do

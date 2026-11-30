@@ -123,7 +123,8 @@ defmodule Insider.Lab.Live.Observer do
   end
 
   @doc """
-  Runs `work` with a connection to the target and always stops distribution.
+  Runs `work` with a connection to the target and always stops distribution:
+  it returns only once this VM is no longer a node.
   """
   @spec with_target(target(), atom(), pos_integer(), (node() -> result)) :: result | failure()
         when result: term()
@@ -186,10 +187,33 @@ defmodule Insider.Lab.Live.Observer do
     end
   end
 
-  defp stop_distribution(node) do
-    _disconnected = :erlang.disconnect_node(node)
-    _stopped = :net_kernel.stop()
-    :ok
+  @doc """
+  Disconnects `target`, stops distribution, and returns once this VM is no
+  longer a node.
+
+  `:net_kernel.stop/0` returns once kernel_sup has taken net_sup down
+  (killing it after one second), but the runtime clears `node()` only
+  later, once net_kernel and every connection have exited, and then sends
+  node subscribers a `nodedown` for this node's own name. A short-lived
+  process subscribes and waits for it, so the caller's own subscriptions and
+  mailbox are left alone; a stop that fails exits rather than leaving this
+  VM distributed unnoticed.
+  """
+  @spec stop_distribution(node()) :: :ok
+  def stop_distribution(target) do
+    observer = node()
+
+    fn ->
+      :ok = :net_kernel.monitor_nodes(true)
+      _disconnected = :erlang.disconnect_node(target)
+      :ok = :net_kernel.stop()
+
+      receive do
+        {:nodedown, ^observer} -> :ok
+      end
+    end
+    |> Task.async()
+    |> Task.await(:infinity)
   end
 
   defp bounded(fun, timeout_ms) do
