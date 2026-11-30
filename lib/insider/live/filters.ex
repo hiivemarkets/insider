@@ -553,7 +553,11 @@ defmodule Insider.Live.Filters do
   end
 
   defp level(level) when is_map_key(@level_atoms, level), do: {:ok, level}
-  defp level(_level), do: invalid("logger_level")
+
+  defp level(_level),
+    do:
+      {:error,
+       Error.new("invalid_options", %{"field" => "logger_level", "accepted" => Gate.levels()})}
 
   defp logger_rules(options, field) do
     case Map.get(options, field, []) do

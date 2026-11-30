@@ -92,7 +92,7 @@ defmodule Insider.Live.RequestWaitsTest do
     assert wait =~
              ~r/^  1\. Pre-handler wait: 1 of 2 requests waited 100 ms or more; slowest 3\.1 s POST \/api\/graphql 200 \(Mozilla\/5\.0\) at \d\d:\d\d:\d\d, before Phoenix's endpoint telemetry/
 
-    assert next =~ "next: mix insider.live process \"${N[@]}\" --name Phoenix.CodeReloader.Server"
+    assert next =~ ~s|next: Insider.Live.process(%{"name" => "Phoenix.CodeReloader.Server"})|
     assert [%{"kind" => "pre_handler_wait"}] = digest["anomalies"]
 
     assert {:ok, trace} = Live.trace(id, @trace, %{"human" => true})
@@ -145,10 +145,12 @@ defmodule Insider.Live.RequestWaitsTest do
     id = start()
     # A quiet background: one request a second for the last 14 seconds.
     for seconds <- 5..14, do: request(seconds * 1_000, nil, "Mozilla/5.0")
-    # A browser request that began 3 s ago and waited behind the burst.
-    request(3_000, 40, "Mozilla/5.0")
     # 70 requests from another client at once.
     for _n <- 1..70, do: request(1, nil, "sync-client/1.4")
+    # A browser request that began 3 s ago and waited behind the burst. It
+    # ends after every burst arrival whatever the time between emits, so it
+    # overlaps the burst by construction.
+    request(3_000, 40, "Mozilla/5.0")
 
     assert {:ok, digest} = Live.digest(id, %{"since" => 0, "human" => true})
     assert [burst] = digest["requests"]["bursts"]

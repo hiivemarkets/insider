@@ -107,6 +107,17 @@ defmodule Insider.Live.Options do
   @report_message_max_bytes 2_048
   @lease_ms %{"default" => 120_000, "max" => 900_000, "min" => 1_000}
   @max_events %{"default" => 4_096, "max" => 4_096, "min" => 16}
+  # The forms a window start (`"since"`) takes, listed under `"accepted"` in
+  # its `invalid_options` error; a timeline takes only the cursor and marks.
+  @since_accepted [
+    "latest-DURATION: the events the Recorder admitted that recently, a whole number of ms, s, m or h " <>
+      "from 1 s to 24 h, such as latest-60s",
+    "latest-N: the newest N receipts, N from 1 to #{@max_events["max"]}",
+    "an integer of at least 0: the events after that receipt, 0 being the session start",
+    "mark: the events after the newest pairing mark",
+    "mark:LABEL: the events after the newest pairing mark with that label"
+  ]
+  @timeline_since_accepted Enum.drop(@since_accepted, 2)
   @limit %{"default" => 50, "max" => 500, "min" => 1}
   @max_bytes %{"default" => 65_536, "max" => 1_048_576, "min" => 1_024}
   @scan_limit %{"default" => 1_000, "max" => 1_000, "min" => 1}
@@ -789,7 +800,7 @@ defmodule Insider.Live.Options do
     case Regex.run(~r/\A([1-9][0-9]{0,8})(ms|s|m|h)?\z/, count) do
       [_match, last] -> receipts(String.to_integer(last), max)
       [_match, amount, unit] -> recent(String.to_integer(amount) * Map.fetch!(@units, unit))
-      nil -> invalid("since")
+      nil -> invalid("since", @since_accepted)
     end
   end
 
@@ -799,11 +810,11 @@ defmodule Insider.Live.Options do
   defp since("mark:" <> label) do
     case Marks.label(label) do
       {:ok, label, _truncated} -> {:ok, {:mark, label}}
-      :error -> invalid("since")
+      :error -> invalid("since", @since_accepted)
     end
   end
 
-  defp since(_since), do: invalid("since")
+  defp since(_since), do: invalid("since", @since_accepted)
 
   @doc """
   A read cursor given as a pairing mark: `"mark"` (the newest mark) or
@@ -854,10 +865,10 @@ defmodule Insider.Live.Options do
   def marks(_options), do: invalid("options")
 
   defp receipts(last, max) when last <= max, do: {:ok, {:last, last}}
-  defp receipts(_last, _max), do: invalid("since")
+  defp receipts(_last, _max), do: invalid("since", @since_accepted)
 
   defp recent(ms) when ms >= @recent_ms.min and ms <= @recent_ms.max, do: {:ok, {:recent, ms}}
-  defp recent(_ms), do: invalid("since")
+  defp recent(_ms), do: invalid("since", @since_accepted)
 
   @spec start(term()) :: {:ok, start()} | {:error, map()}
   def start(options) when is_map(options) and not is_struct(options) do
@@ -924,7 +935,7 @@ defmodule Insider.Live.Options do
   defp disclosure(nil), do: {:ok, nil}
   defp disclosure("rich"), do: {:ok, :rich}
   defp disclosure("strict"), do: {:ok, :strict}
-  defp disclosure(_profile), do: invalid("disclosure")
+  defp disclosure(_profile), do: invalid("disclosure", ["rich", "strict"])
 
   # The otel component observes the OpenTelemetry SDK's span end in an
   # isolated trace session, so it needs the SDK and OTP 28 or later.
@@ -1136,7 +1147,7 @@ defmodule Insider.Live.Options do
   defp timeline_since(since) do
     case since(since) do
       {:ok, {kind, _value} = since} when kind in [:cursor, :mark] -> {:ok, since}
-      _other -> invalid("since")
+      _other -> invalid("since", @timeline_since_accepted)
     end
   end
 
@@ -1277,7 +1288,7 @@ defmodule Insider.Live.Options do
   end
 
   defp report_category(category) when category in @report_categories, do: {:ok, category}
-  defp report_category(_category), do: invalid("category")
+  defp report_category(_category), do: invalid("category", @report_categories)
 
   # Control characters other than newline and tab are refused, so a message
   # cannot carry terminal escapes into a listing or an issue.
@@ -1333,15 +1344,18 @@ defmodule Insider.Live.Options do
   defp known_keys(options, allowed) when map_size(options) <= length(allowed) do
     case Enum.reject(Map.keys(options), &(&1 in allowed)) do
       [] -> :ok
-      [key | _rest] when is_binary(key) and byte_size(key) <= 64 -> invalid_key(key)
+      [key | _rest] when is_binary(key) and byte_size(key) <= 64 -> invalid_key(key, allowed)
       [_key | _rest] -> invalid("options")
     end
   end
 
   defp known_keys(_options, _allowed), do: invalid("options")
 
-  defp invalid_key(key) do
-    if String.valid?(key) and String.printable?(key), do: invalid(key), else: invalid("options")
+  # An unknown option's error lists the options the operation takes.
+  defp invalid_key(key, allowed) do
+    if String.valid?(key) and String.printable?(key),
+      do: invalid(key, Enum.sort(allowed)),
+      else: invalid("options")
   end
 
   defp components(components) when is_list(components) and components != [] do
@@ -1349,10 +1363,10 @@ defmodule Insider.Live.Options do
          components == Enum.uniq(components) and
          Enum.all?(components, &(is_binary(&1) and is_map_key(@components, &1))),
        do: {:ok, Enum.sort(components)},
-       else: invalid("components")
+       else: invalid("components", components())
   end
 
-  defp components(_components), do: invalid("components")
+  defp components(_components), do: invalid("components", components())
 
   @doc """
   The integer option `key` of `options` within the documented bounds
@@ -1490,4 +1504,8 @@ defmodule Insider.Live.Options do
   end
 
   defp invalid(field), do: {:error, Error.new("invalid_options", %{"field" => field})}
+
+  # An enum-like option's error also names what it accepts.
+  defp invalid(field, accepted),
+    do: {:error, Error.new("invalid_options", %{"field" => field, "accepted" => accepted})}
 end

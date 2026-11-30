@@ -24,7 +24,10 @@ in a host app, or `guides/` in an Insider checkout.
   same as `insider-lab live …`. The Mix task exists only in an Insider
   checkout, under `tools/insider_lab`. `insider-lab --help` describes the
   escript and `insider-lab live --help` lists every operation; help and the
-  commands in hints and `next` fields name the form you ran.
+  commands in hints and `next` fields name the form you ran. Called in the
+  node (`Insider.Live` or `Insider.Live.JSON`, for example through
+  Tidewave), `next`, `resume` and hint and anomaly commands are the Elixir
+  call to run in the node instead.
 
 ## Where the docs are
 
@@ -52,6 +55,12 @@ in a host app, or `guides/` in an Insider checkout.
   effect, then act, `digest` the session for the overview, and read
   `events_since` from your cursor for detail, keeping `next_cursor`.
   Non-empty `gaps` means evidence was lost.
+- In the node, arguments are positional with the options map last:
+  `Insider.Live.JSON.events_since(id, cursor, %{"limit" => 100})`, never
+  `events_since(id, %{"cursor" => …})`. An options map in a positional
+  argument's place is refused with `hint`, the corrected call. An
+  `invalid_options` error names the `field`, and `accepted` lists what an
+  option with a fixed set of values takes.
 - Reads renew the lease; `status` and subscriptions do not. `stop` when done
   and check the receipt.
 - Sharing a node with other agents: pass `--reader NAME` to reads, watches,

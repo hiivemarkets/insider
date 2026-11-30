@@ -2227,6 +2227,11 @@ defmodule Insider.Live.Welcome do
       "errors" => %{
         "schema" => "insider.live-error/v1",
         "codes" => Error.messages(),
+        "note" =>
+          "invalid_options names the option in field; one that takes a fixed set of values or forms lists them in accepted, " <>
+            "and an unknown option lists the options the operation takes. An options map given in a positional argument's place, " <>
+            "such as events_since(id, %{\"cursor\" => 4}), is refused before anything runs: invalid_cursor for the cursor, " <>
+            "else invalid_options naming the argument in field, with signature and hint, the corrected call.",
         "observer" => %{
           "schema" => "insider.live-observer-error/v1",
           "note" =>
@@ -2529,6 +2534,11 @@ defmodule Insider.Live.Welcome do
           "Each project_eval runs in a new process and the session survives between evals. " <>
             "If Insider is not loaded: Code.prepend_path(\"/path/to/insider/_build/dev/lib/insider/ebin\"); " <>
             "Application.ensure_all_started(:insider).",
+        "calls" =>
+          "Arguments are positional with the options map last: events_since(session_id, cursor, options). " <>
+            "Called in the node, the commands a result suggests (a mark's next, a handoff's resume, each hint's and anomaly's command, " <>
+            "the Next: lines of a human text) are the Elixir calls to run here, through the module you called, such as " <>
+            "Insider.Live.JSON.digest(\"SESSION_ID\", %{\"human\" => true, \"since\" => \"mark\"}); through the observer they are its commands.",
         "examples" => [
           "Insider.Live.JSON.welcome()",
           "Insider.Live.JSON.welcome(%{\"full\" => true})",

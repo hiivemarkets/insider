@@ -1755,11 +1755,16 @@ defmodule Insider.Lab.Live.CLI do
   defp map_result({:ok, _other}), do: {:error, "unexpected_response", %{}}
   defp map_result(failure), do: failure
 
+  # Every operation's call goes through `Insider.Live.Observed.call/2`: the
+  # same `Insider.Live` function with the same arguments, whose suggested
+  # commands are the Mix task's command lines, which `Invocation.document/2`
+  # then rewrites to the form that was run. A target of another Insider
+  # version is refused before any operation (`Installation`).
   @doc false
   @spec live_result(node(), atom(), list(), pos_integer()) ::
           {:ok, map()} | {:target_error, map()} | Observer.failure()
   def live_result(node, function, arguments, timeout_ms) do
-    case Observer.call(node, Insider.Live, function, arguments, timeout_ms) do
+    case Observer.call(node, Insider.Live.Observed, :call, [function, arguments], timeout_ms) do
       {:ok, {:ok, result}} when is_map(result) -> {:ok, result}
       {:ok, {:error, error}} when is_map(error) -> {:target_error, error}
       {:ok, _other} -> {:error, "unexpected_response", %{"function" => Atom.to_string(function)}}

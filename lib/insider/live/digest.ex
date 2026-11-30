@@ -466,7 +466,11 @@ defmodule Insider.Live.Digest do
       "gaps" => gaps(acc)
     }
 
-    hints = if context, do: Hints.digest(digest, acc.evidence, context), else: []
+    hints =
+      if context,
+        do: digest |> Hints.digest(acc.evidence, context) |> Hints.in_form(acc.session_id),
+        else: []
+
     # The eviction anomaly takes its advice from the hints.
     digest = put_hints(digest, hints)
 

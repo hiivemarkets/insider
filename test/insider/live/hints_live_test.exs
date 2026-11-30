@@ -37,6 +37,7 @@ defmodule Insider.Live.HintsLiveTest do
 
   alias Insider.Collector.Session.Manager
   alias Insider.Live
+  alias Insider.Live.Observed
   alias InsiderTest.CrashLoop
 
   @function "InsiderTest.CrashLoop.handle_call/3"
@@ -93,20 +94,43 @@ defmodule Insider.Live.HintsLiveTest do
     # The events that show the crash carry the same hint.
     assert {:ok, %{"hints" => batch_hints}} = Live.events_since(id, 0, %{"limit" => 500})
 
+    # Through the observer, the same digest and events carry its command lines.
+    assert {:ok, observed} = Observed.call(:digest, [id, %{"human" => true}])
+
+    assert {:ok, %{"hints" => observed_batch_hints}} =
+             Observed.call(:events_since, [id, 0, %{"limit" => 500}])
+
     if @otp_28? do
       hint = hint(digest["hints"], "trace_calls")
 
       assert %{
-               "command" => "mix insider.live amend \"${N[@]}\" --session " <> _rest,
-               "options" => %{
-                 "components" => ["logger", "calls"],
-                 "calls" => [@function],
-                 "calls_results" => "exceptions"
-               }
+               "options" =>
+                 %{
+                   "components" => ["logger", "calls"],
+                   "calls" => [@function],
+                   "calls_results" => "exceptions"
+                 } = options
              } = hint
 
+      # Called in the node, the command is the amendment as an Elixir call
+      # whose options are the hint's.
+      assert {{:., _, [{:__aliases__, _, [:Insider, :Live]}, :amend]}, _, [^id, options_ast]} =
+               Code.string_to_quoted!(hint["command"])
+
+      assert {^options, []} = Code.eval_quoted(options_ast)
       assert digest["text"] =~ "#{next(hint)}#{hint["reason"]}: #{hint["command"]}"
-      assert hint(batch_hints, "trace_calls")["options"] == hint["options"]
+      assert hint(batch_hints, "trace_calls")["command"] == hint["command"]
+      assert hint(batch_hints, "trace_calls")["options"] == options
+
+      observed_hint = hint(observed["hints"], "trace_calls")
+      assert observed_hint["options"] == options
+
+      assert observed_hint["command"] ==
+               "mix insider.live amend \"${N[@]}\" --session '#{id}' --component 'logger' --component 'calls' " <>
+                 "--calls '#{@function}' --calls-results 'exceptions'"
+
+      assert observed["text"] =~ "#{observed_hint["reason"]}: #{observed_hint["command"]}"
+      assert hint(observed_batch_hints, "trace_calls")["command"] == observed_hint["command"]
 
       # Applying it records the next crash's call with its arguments and
       # exception, read as the welcome's crash recipe reads it: from the
@@ -146,14 +170,24 @@ defmodule Insider.Live.HintsLiveTest do
     reduce = hint(digest["hints"], "reduce_logger")
 
     assert %{
-             "command" => "mix insider.live amend \"${N[@]}\" --session " <> _rest,
+             "command" => command,
              "options" => %{"logger_summaries" => [%{"module" => "InsiderTest.Flood"}]},
              "evidence" =>
                %{"source" => "logger", "origin" => "module:InsiderTest.Flood"} = evidence
            } = reduce
 
     assert evidence["evicted"] > 0 and evidence["retained_events"] >= evidence["reserved_events"]
-    assert reduce["command"] =~ "--logger-summary 'module:InsiderTest.Flood'"
+
+    assert command ==
+             ~s|Insider.Live.amend("#{id}", %{"logger_summaries" => [%{"module" => "InsiderTest.Flood"}]})|
+
+    # The observer's digest gives the same change as its command line.
+    assert {:ok, observed} = Observed.call(:digest, [id, %{}])
+    observed_reduce = hint(observed["hints"], "reduce_logger")
+    assert observed_reduce["options"] == reduce["options"]
+
+    assert observed_reduce["command"] ==
+             "mix insider.live amend \"${N[@]}\" --session '#{id}' --logger-summary 'module:InsiderTest.Flood'"
 
     assert %{"options" => %{"max_events" => 4_096}} = hint(digest["hints"], "raise_capacity")
     assert digest["text"] =~ "#{next(reduce)}#{reduce["reason"]}: #{reduce["command"]}"

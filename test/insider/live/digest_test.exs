@@ -1453,9 +1453,21 @@ defmodule Insider.Live.DigestTest do
                "(no repo stacktrace recorded), 12 ms total (trace #{trace})."
 
     assert command ==
+             ~s|Insider.Live.trace("live-6", "#{trace}", %{"human" => true})|
+
+    # The Lab observer's digest names its command line, which runs as printed.
+    observed =
+      Insider.Live.Command.within(:observer, fn -> fold([batch(edges ++ users ++ [parent])]) end)
+
+    assert [%{"command" => observed_command}] =
+             Enum.filter(observed["anomalies"], &(&1["kind"] == "n_plus_one"))
+
+    assert observed_command ==
              "mix insider.live trace \"${N[@]}\" --session live-6 --trace-id #{trace} --human"
 
-    assert {_out, 0} = System.cmd("/bin/bash", ["-n", "-c", command], stderr_to_stdout: true)
+    assert {_out, 0} =
+             System.cmd("/bin/bash", ["-n", "-c", observed_command], stderr_to_stdout: true)
+
     assert Digest.text(digest) =~ "N+1 queries in one request: order_items × 12"
 
     # Nine repeats are not an N+1 anomaly.

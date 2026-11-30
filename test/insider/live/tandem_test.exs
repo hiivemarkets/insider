@@ -651,10 +651,25 @@ defmodule Insider.Live.TandemTest do
     assert [%{"name" => "agent-a", "cursor" => 3, "behind" => 1}] = handoff["readers"]
 
     assert handoff["resume"]["observer"] == [
+             ~s|Insider.Live.events_since("#{id}", 3, %{"reader" => "agent-a"})|
+           ]
+
+    # Through the JSON module, the same record names its calls.
+    assert %{"ok" => json} = Jason.decode!(Live.JSON.handoff_record(id))
+    assert Map.delete(json, "resume") == Map.delete(handoff, "resume")
+
+    assert json["resume"]["observer"] == [
+             ~s|Insider.Live.JSON.events_since("#{id}", 3, %{"reader" => "agent-a"})|
+           ]
+
+    # Through the Lab observer, its command lines.
+    assert {:ok, %{"resume" => %{"observer" => observed}}} =
+             Insider.Live.Observed.call(:handoff_record, [id])
+
+    assert observed == [
              "mix insider.live events \"${N[@]}\" --session #{id} --cursor 3 --reader agent-a"
            ]
 
-    assert %{"ok" => ^handoff} = Jason.decode!(Live.JSON.handoff_record(id))
     assert {:error, %{"code" => "unknown_session"}} = Live.handoff_record("live-none")
 
     # `handoff/1` is the name the production-artifact boundary reserves for

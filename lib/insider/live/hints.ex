@@ -12,7 +12,8 @@ defmodule Insider.Live.Hints do
   # - `"reason"`: why, with the counts it rests on;
   # - `"evidence"`: those counts;
   # - `"command"`: the exact observer command (`"${N[@]}"` is the target flags, as
-  #   in the welcome), or `nil` when there is none to run;
+  #   in the welcome), or `nil` when there is none to run; `in_form/2` turns
+  #   it into the `Insider.Live.amend/2` call for a caller in the node;
   # - `"options"`: the same change as the `Insider.Live.amend/2` options map,
   #   so a Tidewave agent can apply it, or `nil`;
   # - `"manual"`: for `trace_calls_unavailable`, the recon_trace call to run
@@ -41,6 +42,7 @@ defmodule Insider.Live.Hints do
 
   alias Insider.Collector.Calls.Tracing
   alias Insider.Live.CallsOptions
+  alias Insider.Live.Command
   alias Insider.Live.Filters
   alias Insider.Live.Options
 
@@ -919,6 +921,22 @@ defmodule Insider.Live.Hints do
         "#{next} #{reason}."
     end)
   end
+
+  @doc """
+  `hints` with each command in the caller's form (`Insider.Live.Command`):
+  as built for the observer, else the `Insider.Live.amend/2` call of the
+  session with the hint's `"options"`, which are the same change.
+  """
+  @spec in_form([map()], String.t()) :: [map()]
+  def in_form(hints, session_id) do
+    if Command.observer?(), do: hints, else: Enum.map(hints, &in_node(&1, session_id))
+  end
+
+  defp in_node(%{"command" => command, "options" => %{} = options} = hint, session_id)
+       when is_binary(command),
+       do: %{hint | "command" => Command.call(:amend, [session_id, options])}
+
+  defp in_node(hint, _session_id), do: hint
 
   ## Helpers
 

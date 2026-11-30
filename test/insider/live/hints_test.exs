@@ -13,6 +13,7 @@ end
 defmodule Insider.Live.HintsTest do
   use ExUnit.Case, async: true
 
+  alias Insider.Live.Command
   alias Insider.Live.Digest
   alias Insider.Live.Hints
 
@@ -104,7 +105,13 @@ defmodule Insider.Live.HintsTest do
     )
   end
 
-  defp digest(entries, context) do
+  # Digests are finished as the Lab observer's reads finish them, so each
+  # hint's command is its command line; `digest_in_node/2` finishes one as a
+  # caller in the node does.
+  defp digest(entries, context),
+    do: Command.within(:observer, fn -> digest_in_node(entries, context) end)
+
+  defp digest_in_node(entries, context) do
     entries
     |> Enum.reduce(Digest.new("live-7", 0, context), fn entry, acc ->
       Digest.add(acc, %{"events" => [entry], "next_cursor" => entry["receipt"], "gaps" => []})
@@ -123,7 +130,9 @@ defmodule Insider.Live.HintsTest do
 
       Digest.add(acc, %{"events" => [entry], "next_cursor" => entry["receipt"], "gaps" => gaps})
     end)
-    |> Digest.finish(nil, "shop@host")
+    |> then(fn acc ->
+      Command.within(:observer, fn -> Digest.finish(acc, nil, "shop@host") end)
+    end)
   end
 
   defp evicted_anomaly(digest), do: Enum.find(digest["anomalies"], &(&1["kind"] == "evicted"))
@@ -239,6 +248,17 @@ defmodule Insider.Live.HintsTest do
       text = Digest.text(digest)
       assert hint["window"] == %{"since" => 0, "first_receipt" => 1, "last_receipt" => 4}
       assert text =~ "Next (receipts 1-4): #{hint["reason"]}: #{hint["command"]}"
+
+      # A caller in the node is given the same change as the amend call.
+      in_node = digest_in_node(entries, context())
+      assert [%{"options" => options, "command" => command}] = in_node["hints"]
+      assert options == hint["options"]
+
+      assert command ==
+               ~s|Insider.Live.amend("live-7", %{"calls" => ["InsiderTest.HintsTarget.handle_call/3"], | <>
+                 ~s|"calls_results" => "exceptions", "components" => ["logger", "poller", "telemetry", "calls"]})|
+
+      assert Digest.text(in_node) =~ "Next (receipts 1-4): #{hint["reason"]}: #{command}"
     end
 
     test "functions the session already traces are kept, and one it traces already is not suggested" do

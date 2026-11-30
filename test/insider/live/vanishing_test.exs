@@ -136,13 +136,18 @@ defmodule Insider.Live.VanishingTest do
     assert line ==
              "Value changed: #{@flag} written 2 times in this window (2 values) by mutation setFeatureToggle ×2."
 
-    assert command == "mix insider.live changes \"${N[@]}\" --session #{id} --key '#{@flag}'"
+    assert command == ~s|Insider.Live.changes("#{id}", %{"key" => "#{@flag}"})|
+
+    assert {:ok, %{"anomalies" => [%{"command" => observed}]}} =
+             Insider.Live.Observed.call(:digest, [id, %{"since" => 0}])
+
+    assert observed == "mix insider.live changes \"${N[@]}\" --session #{id} --key '#{@flag}'"
 
     # The kept records name the client the request came from.
     assert {:ok, %{"records" => [%{"user_agent" => "python-urllib/3.12"}, _]}} =
              Live.mutations(id)
 
-    assert {_out, 0} = System.cmd("/bin/bash", ["-n", "-c", command], stderr_to_stdout: true)
+    assert {_out, 0} = System.cmd("/bin/bash", ["-n", "-c", observed], stderr_to_stdout: true)
 
     # The mutation's stop is still in the Recorder and among the trace's
     # items: the kept record claims no eviction, and the text adds nothing.

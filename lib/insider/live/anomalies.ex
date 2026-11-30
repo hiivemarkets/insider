@@ -41,6 +41,7 @@ defmodule Insider.Live.Anomalies do
   @run_queue 50
   @observer "mix insider.live"
 
+  alias Insider.Live.Command
   alias Insider.Live.QueryShapes
   @resurface 10
   @max_baseline 64
@@ -400,10 +401,12 @@ defmodule Insider.Live.Anomalies do
       if burst["max_wait_us"],
         do:
           {" Inspect the code reloader during the next burst to see where requests queue.",
-           "#{@observer} process \"${N[@]}\" --name Phoenix.CodeReloader.Server"},
+           process_command("--name", "Phoenix.CodeReloader.Server")},
         else:
           {"",
-           "#{@observer} events \"${N[@]}\" --session #{session} --cursor 0 --view-kind bandit.request.stop --format compact"}
+           events_command(session, "--view-kind", "bandit.request.stop", %{
+             "kinds" => ["bandit.request.stop"]
+           })}
 
     anomaly(
       "request_burst",
@@ -431,13 +434,39 @@ defmodule Insider.Live.Anomalies do
     anomaly(
       "value_changes",
       "Value changed: #{row["key"]} written #{times} in this window#{values} by #{writers}#{note}.",
-      "#{@observer} changes \"${N[@]}\" --session #{session} --key #{shell_quote(row["key"])}",
+      Command.pick(
+        "#{@observer} changes \"${N[@]}\" --session #{session} --key #{shell_quote(row["key"])}",
+        :changes,
+        [session, %{"key" => row["key"]}]
+      ),
       {row["key"], row["writes"], "rate"}
     )
   end
 
   # A shell single-quoted word.
   defp shell_quote(text), do: "'" <> String.replace(text, "'", "'\\''") <> "'"
+
+  # A process inspection by `--name` or `--pid`, as an observer command or
+  # an `Insider.Live.process/1` call.
+  defp process_command("--name", name),
+    do:
+      Command.pick("#{@observer} process \"${N[@]}\" --name #{name}", :process, [
+        %{"name" => name}
+      ])
+
+  defp process_command("--pid", pid),
+    do:
+      Command.pick("#{@observer} process \"${N[@]}\" --pid '#{pid}'", :process, [%{"pid" => pid}])
+
+  # The session's events from its start through a view, as an observer
+  # command with one `--view-*` flag or an `Insider.Live.events_since/3` call.
+  defp events_command(session, flag, value, view) do
+    Command.pick(
+      "#{@observer} events \"${N[@]}\" --session #{session} --cursor 0 #{flag} #{value} --format compact",
+      :events_since,
+      [session, 0, %{"view" => view}]
+    )
+  end
 
   defp overlap(%{"others_overlapping" => n, "others_max_wait_us" => wait})
        when is_integer(n) and n > 0 and is_integer(wait),
@@ -462,7 +491,7 @@ defmodule Insider.Live.Anomalies do
       "Pre-handler wait: #{requests["waited_100ms"]} of #{requests["requests"]} requests waited 100 ms or more; " <>
         "slowest #{duration(wait)} #{request}#{agent} at #{clock(top["at"])}, before Phoenix's endpoint telemetry " <>
         "(in dev the code reloader and the plugs before Plug.Telemetry).",
-      "#{@observer} process \"${N[@]}\" --name Phoenix.CodeReloader.Server",
+      process_command("--name", "Phoenix.CodeReloader.Server"),
       {{top["method"], top["path"]}, wait, "level"}
     )
   end
@@ -474,7 +503,7 @@ defmodule Insider.Live.Anomalies do
       anomaly(
         "error_spike",
         "Error spike: #{top["count"]}x #{top["signature"]}#{processes}.",
-        "#{@observer} events \"${N[@]}\" --session #{session} --cursor 0 --view-min-severity error --format compact",
+        events_command(session, "--view-min-severity", "error", %{"min_severity" => "error"}),
         {top["signature"], top["count"], "rate"}
       )
     end
@@ -489,7 +518,11 @@ defmodule Insider.Live.Anomalies do
       anomaly(
         "n_plus_one",
         "N+1 queries in one request: #{Enum.map_join(groups, "; ", &QueryShapes.line/1)} (trace #{trace_id}).",
-        "#{@observer} trace \"${N[@]}\" --session #{session} --trace-id #{trace_id} --human",
+        Command.pick(
+          "#{@observer} trace \"${N[@]}\" --session #{session} --trace-id #{trace_id} --human",
+          :trace,
+          [session, trace_id, %{"human" => true}]
+        ),
         {Enum.map(groups, &{&1["source"], &1["shape"], &1["from"]}),
          groups |> hd() |> Map.fetch!("count"), "level"}
       )
@@ -507,7 +540,9 @@ defmodule Insider.Live.Anomalies do
     anomaly(
       "crash_loop",
       "Restart loop: #{loop["offender"]} restarted #{loop["restarts"]} times#{period}, same reason.",
-      "#{@observer} events \"${N[@]}\" --session #{session} --cursor 0 --view-kind supervisor_child_terminated --format compact",
+      events_command(session, "--view-kind", "supervisor_child_terminated", %{
+        "kinds" => ["supervisor_child_terminated"]
+      }),
       {{loop["offender_id"] || loop["offender"], loop["reason_fingerprint"]}, loop["restarts"],
        "rate"}
     )
@@ -525,13 +560,13 @@ defmodule Insider.Live.Anomalies do
     command =
       cond do
         is_binary(top["registered_name"]) ->
-          "#{@observer} process \"${N[@]}\" --name #{top["registered_name"]}"
+          process_command("--name", top["registered_name"])
 
         is_binary(top["pid"]) ->
-          "#{@observer} process \"${N[@]}\" --pid '#{top["pid"]}'"
+          process_command("--pid", top["pid"])
 
         true ->
-          "#{@observer} events \"${N[@]}\" --session #{session} --cursor 0 --view-source poller --format compact"
+          events_command(session, "--view-source", "poller", %{"sources" => ["poller"]})
       end
 
     anomaly(
@@ -548,7 +583,7 @@ defmodule Insider.Live.Anomalies do
       "run_queue",
       "Run queue: #{last} processes waiting for a scheduler at the window's last sample; " <>
         "the Poller's process_top ranks who runs most.",
-      "#{@observer} events \"${N[@]}\" --session #{session} --cursor 0 --view-kind process_top --format compact",
+      events_command(session, "--view-kind", "process_top", %{"kinds" => ["process_top"]}),
       {nil, last, "level"}
     )
   end
@@ -598,11 +633,15 @@ defmodule Insider.Live.Anomalies do
            "Record less#{family(less["evidence"]["dominant"])}: summarise it at record time, amend away the noisy " <>
            "event or component, or set --retain-traces N (or mark first) before you reproduce the request " <>
            "that matters; the record_less hint lists every flag.",
-         "#{@observer} mark \"${N[@]}\" --session #{session} --label 'before the request'"}
+         Command.pick(
+           "#{@observer} mark \"${N[@]}\" --session #{session} --label 'before the request'",
+           :mark,
+           [session, %{"label" => "before the request"}]
+         )}
 
       true ->
         {"Record less (status recorder.sources says which source evicts), and read digest --since latest-60s more often.",
-         "#{@observer} status \"${N[@]}\" --session #{session}"}
+         Command.pick("#{@observer} status \"${N[@]}\" --session #{session}", :status, [session])}
     end
   end
 

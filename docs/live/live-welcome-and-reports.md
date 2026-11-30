@@ -399,6 +399,21 @@ expand past the event bound also carries `expanded` and `max`. Through the obser
 `option` (the flag that set the field) and `expected` (that flag's value syntax). For a view, it
 carries `options` and `expected` per view flag.
 
+An option that takes a fixed set of values or forms also carries `accepted`, the list of them: a
+window's `since` (`latest-DURATION`, `latest-N`, an integer receipt, `mark`, `mark:LABEL`; a
+timeline's takes only the last three), `disclosure`, `components`, `logger_level`, `calls_results`,
+and a report's `category`. An unknown option carries the options the operation takes in `accepted`.
+
+**An options map in a positional argument's place.** `events_since(id, %{"cursor" => 4})`, or
+`digest(%{"session_id" => id})`, is refused before anything runs. A map in the cursor's place is
+`invalid_cursor`; in a session id's or trace id's place it is `invalid_options` with `field` naming
+the argument. Either carries `signature`, such as `events_since(session_id, cursor, options)`, a
+`message` that names it, and `hint`, the corrected call built from the map:
+`Insider.Live.events_since("live-1", 4, %{})`, through the module that was called, with
+credentials masked. Only plain data is repeated: a struct, tuple, pid, function or reference shows
+as `"[UNRENDERABLE]"`. A map past 128 entries, 4 levels or 4,096 bytes of hint gives the
+generic call, such as `Insider.Live.events_since("live-1", 0, %{})`, with `hint_note`.
+
 **`component_unavailable`.** Each `component` and `reason` pair:
 
 | `component` | `reason` | When |
@@ -416,7 +431,8 @@ anyway.
 
 **`invalid_cursor`.** It carries `oldest_receipt` (the oldest retained receipt, `nil` when none is
 retained) and `next_receipt` (the newest receipt, the largest valid cursor). Both are `nil` when
-Insider could not read the session within the call's budget.
+Insider could not read the session within the call's budget. An options map in the cursor's place
+also carries `signature` and `hint` (see above), with both receipts `nil`: no session was read.
 
 **`busy`.** Insider returns it in these cases:
 

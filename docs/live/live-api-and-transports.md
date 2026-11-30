@@ -222,12 +222,16 @@ Insider.Live.JSON.start(%{
 })
 ```
 
-In later evals, read with the returned id and cursor, then stop:
+In later evals, read with the returned id and cursor, then stop. The cursor is the second argument and the options map the third, `events_since(session_id, cursor, options)`:
 
 ```elixir
 Insider.Live.JSON.events_since("live-…", 0, %{"limit" => 20})
 Insider.Live.JSON.stop("live-…")
 ```
+
+An options map in a positional argument's place, such as `events_since("live-…", %{"cursor" => 4, "limit" => 100})`, is refused before anything runs: `invalid_cursor` (or `invalid_options` naming the argument in `field`), a message that names the signature, and `hint`, the corrected call, here `Insider.Live.JSON.events_since("live-…", 4, %{"limit" => 100})`.
+
+Called in the node, the commands a result suggests are the Elixir calls to run in the node, through the module you called: a mark's `next` is `Insider.Live.JSON.digest("live-…", %{"human" => true, "since" => "mark"})`, and the same holds for a handoff's `resume`, each hint's and anomaly's `command`, and the `Next:` lines of a human `text`. Through the observer, they are its command lines (see [Observe from the command line](#observe-from-the-command-line)).
 
 An agent on Tidewave reads `Insider.Live.JSON.welcome()` first. It files reports with `Insider.Live.JSON.report(%{"category" => "doc_mismatch", "message" => "…"})`.
 
@@ -266,7 +270,7 @@ For a node that you did not start, see [Load Insider into the target](#load-insi
 
 ### Observe from the command line
 
-Run every command from `tools/insider_lab` in a checkout. With the escript from Hex (`mix escript.install hex insider_lab`), run `insider-lab live` in place of `mix insider.live`, from any directory. `insider-lab --help`, or `insider-lab` alone, prints what the escript does and its commands, and exits `0`. `mix insider.live --help` (or `help`) prints the operations, the quick start, and the target flags as text and exits `0`. `mix insider.live help OPERATION`, or `OPERATION --help`, prints that operation's flags with their value syntax and examples. Neither needs a target. Help, usage errors, and the commands that the target prints (hints, `next` fields, `Next:` lines, the welcome's examples) name the form you ran: `insider-lab live` for the escript, `mix insider.live` for the Mix task. A sentence about the Mix task itself, such as "run `mix insider.live` from `tools/insider_lab`", stays as written, and so does everything the node recorded or you named: event payloads, mark labels, reader names, and session ids print as the node wrote them, so you can pass them back.
+Run every command from `tools/insider_lab` in a checkout. With the escript from Hex (`mix escript.install hex insider_lab`), run `insider-lab live` in place of `mix insider.live`, from any directory. `insider-lab --help`, or `insider-lab` alone, prints what the escript does and its commands, and exits `0`. `mix insider.live --help` (or `help`) prints the operations, the quick start, and the target flags as text and exits `0`. `mix insider.live help OPERATION`, or `OPERATION --help`, prints that operation's flags with their value syntax and examples. Neither needs a target. Help, usage errors, and the commands that the target prints (hints, `next` fields, `Next:` lines, the welcome's examples) name the form you ran: `insider-lab live` for the escript, `mix insider.live` for the Mix task. A sentence about the Mix task itself, such as "run `mix insider.live` from `tools/insider_lab`", stays as written, and so does everything the node recorded or you named: event payloads, mark labels, reader names, and session ids print as the node wrote them, so you can pass them back. The observer marks each call it makes, so the node writes those commands as command lines; called directly in the node, it writes them as Elixir calls instead (see [Tidewave `project_eval`](#tidewave-project_eval)).
 
 ```sh
 N=(--node "my_app@$(hostname -s)" --cookie-file "$HOME/.my_app.cookie")

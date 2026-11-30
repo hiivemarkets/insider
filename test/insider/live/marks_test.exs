@@ -62,9 +62,10 @@ defmodule Insider.Live.MarksTest do
            } = marked
 
     assert {:ok, _at, 0} = DateTime.from_iso8601(mark["at"])
-    # The reply says what to run once the programmer has acted.
-    assert marked["next"] =~ "digest"
-    assert marked["next"] =~ "--since-mark"
+    # The reply says what to run once the programmer has acted: in the node,
+    # the digest call that reads since the mark.
+    assert marked["next"] ==
+             ~s|Insider.Live.digest("#{id}", %{"human" => true, "since" => "mark"})|
 
     tick(4..5)
 

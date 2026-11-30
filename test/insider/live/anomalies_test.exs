@@ -2,6 +2,7 @@ defmodule Insider.Live.AnomaliesTest do
   use ExUnit.Case, async: true
 
   alias Insider.Live.Anomalies
+  alias Insider.Live.Command
 
   @burst %{
     "at" => "2026-10-24T21:08:36.100000Z",
@@ -76,7 +77,8 @@ defmodule Insider.Live.AnomaliesTest do
         "gaps" => [%{"reason" => "evicted", "scope" => "receipt_range", "count" => 1058}]
       })
 
-    anomalies = Anomalies.of(d)
+    # As the Lab observer's digest computes them: observer command lines.
+    anomalies = Command.within(:observer, fn -> Anomalies.of(d) end)
 
     assert Enum.map(anomalies, & &1["kind"]) ==
              ~w(request_burst pre_handler_wait error_spike crash_loop mailbox evicted)
@@ -124,6 +126,24 @@ defmodule Insider.Live.AnomaliesTest do
 
     assert Enum.at(text, 1) =~
              ~r/^  1\. Request burst at 21:08:36: .*\n     next: mix insider\.live /
+
+    # A caller in the node is given each as the Insider.Live call to run.
+    in_node = Anomalies.of(d)
+    assert Enum.map(in_node, & &1["line"]) == Enum.map(anomalies, & &1["line"])
+
+    assert Enum.map(in_node, & &1["command"]) == [
+             ~s|Insider.Live.process(%{"name" => "Phoenix.CodeReloader.Server"})|,
+             ~s|Insider.Live.process(%{"name" => "Phoenix.CodeReloader.Server"})|,
+             ~s|Insider.Live.events_since("live-3", 0, %{"view" => %{"min_severity" => "error"}})|,
+             ~s|Insider.Live.events_since("live-3", 0, %{"view" => %{"kinds" => ["supervisor_child_terminated"]}})|,
+             ~s|Insider.Live.process(%{"name" => "Phoenix.CodeReloader.Server"})|,
+             ~s|Insider.Live.status("live-3")|
+           ]
+
+    for %{"command" => command} <- in_node,
+        do: assert(Code.string_to_quoted(command) |> elem(0) == :ok)
+
+    assert Enum.at(Anomalies.lines(in_node), 1) =~ ~r/\n     next: Insider\.Live\.process\(/
   end
 
   # An initial-call label is not a registered name.
@@ -136,22 +156,36 @@ defmodule Insider.Live.AnomaliesTest do
     }
 
     assert [%{"command" => "mix insider.live process \"${N[@]}\" --pid '<0.199.0>'"}] =
+             Command.within(:observer, fn ->
+               Anomalies.of(digest(%{"requests" => %{}, "processes" => [row]}))
+             end)
+
+    assert [%{"command" => ~s|Insider.Live.process(%{"pid" => "<0.199.0>"})|}] =
              Anomalies.of(digest(%{"requests" => %{}, "processes" => [row]}))
 
     named = Map.put(row, "registered_name", "MyApp.Worker")
 
     assert [%{"command" => "mix insider.live process \"${N[@]}\" --name MyApp.Worker"}] =
-             Anomalies.of(digest(%{"requests" => %{}, "processes" => [named]}))
+             Command.within(:observer, fn ->
+               Anomalies.of(digest(%{"requests" => %{}, "processes" => [named]}))
+             end)
   end
 
   test "a run-queue command names the digest's session and runs as printed" do
     vm = %{"metrics" => %{"run_queue_length" => %{"first" => 0, "last" => 80, "delta" => 80}}}
 
     assert [%{"kind" => "run_queue", "command" => command}] =
-             Anomalies.of(digest(%{"requests" => %{}, "vm" => vm}))
+             Command.within(:observer, fn ->
+               Anomalies.of(digest(%{"requests" => %{}, "vm" => vm}))
+             end)
 
     assert command =~ "--session live-3"
     assert {_out, 0} = System.cmd("/bin/bash", ["-n", "-c", command], stderr_to_stdout: true)
+
+    assert [%{"command" => in_node}] = Anomalies.of(digest(%{"requests" => %{}, "vm" => vm}))
+
+    assert in_node ==
+             ~s|Insider.Live.events_since("live-3", 0, %{"view" => %{"kinds" => ["process_top"]}})|
   end
 
   # What status reports when its window was not read whole.
