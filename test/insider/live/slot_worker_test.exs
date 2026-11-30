@@ -74,6 +74,30 @@ defmodule Insider.Live.SlotWorkerTest do
     assert Process.whereis(slot) == nil
   end
 
+  # The wait for a worker's exit is bounded by the call's own deadline: a
+  # worker that has replied but not exited by then is killed, and the call
+  # returns its result once the worker is gone. The bound here is far past
+  # the 50 ms deadline plus the kill grace; an unbounded wait never returns.
+  test "a worker that outlives its reply is killed at the deadline and its result returned" do
+    [slot] = slots = slots()
+    test = self()
+
+    hold = fn ->
+      send(test, {:replied, self()})
+      receive do: (:never -> :ok)
+    end
+
+    call =
+      Task.async(fn ->
+        SlotWorker.run(fn -> {:ok, :done} end, options(slots, await_ms: 50, after_reply: hold))
+      end)
+
+    assert_receive {:replied, worker}, 1_000
+    assert {:ok, {:ok, :done}} = Task.yield(call, 5_000) || Task.shutdown(call, :brutal_kill)
+    refute Process.alive?(worker)
+    assert Process.whereis(slot) == nil
+  end
+
   # A worker holds its slot until it exits, and it exits after it replies.
   # A call that returned at the reply let the caller's next call find the
   # slot still held and answer `busy` with nothing running.

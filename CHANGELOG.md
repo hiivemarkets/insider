@@ -32,8 +32,11 @@ and releases follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   nothing runs. A call returned when its worker replied, but the worker
   held its slot until it exited a moment later, so a caller's next calls
   could find both slots held by workers that had already finished. A call
-  now returns once its worker has exited, and a worker killed for being
-  late has given its slot back before the call answers `timeout`.
+  now waits for its worker to exit until its own deadline; a worker still
+  there then (or late with its reply) is killed and awaited for at most
+  500 ms more, so a call returns within its deadline plus 500 ms. Only a
+  killed worker not gone by then can leave its slot held for a moment
+  after the call answers.
 - An observer command (`mix insider.live`, `insider-lab live` with
   `--node`) now returns only once its VM is no longer a node. It stopped
   distribution but returned as soon as `:net_kernel.stop/0` did, which can

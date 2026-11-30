@@ -7,6 +7,11 @@ defmodule Insider.Test.Names do
   # to exit, so the next test can find a name its predecessor registered
   # still taken. The VM unregisters a process's name before it delivers the
   # process's `:DOWN`, so waiting for the `:DOWN` is waiting for the name.
+  #
+  # Every wait here has no timeout of its own: it runs in a test, a setup,
+  # or an `on_exit` callback, and ExUnit's per-test timeout (60 s by
+  # default) bounds each of those and fails the test with the stack of the
+  # wait that never ended.
 
   @doc """
   Registers the calling process under `name` once the name's previous
