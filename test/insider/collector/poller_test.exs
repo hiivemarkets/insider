@@ -2,10 +2,19 @@ defmodule Insider.Collector.PollerTest do
   use ExUnit.Case, async: true
 
   alias Insider.Collector.Poller
+  alias Insider.Collector.Poller.Clock
   alias Insider.Collector.Poller.Config
   alias Insider.Collector.Poller.Erlang, as: ErlangProvider
   alias Insider.Event
   alias Insider.Recorder
+  alias Insider.Test.PollerClock
+
+  # Every poller here runs on `PollerClock` unless a test says otherwise:
+  # its deadlines never pass and its timers fire only when the test delivers
+  # them. A probe's outcome is then its worker's own report, or the timeout
+  # the test delivered first, never a race between the runtime's scheduling
+  # of the worker and the 50 ms default probe timeout. On a loaded runner a
+  # worker scheduled late turned the failure a test expected into a timeout.
 
   defmodule ProcessBlockingProvider do
     @behaviour Insider.Collector.Poller.Provider
@@ -48,6 +57,22 @@ defmodule Insider.Collector.PollerTest do
       receive do
         :complete_probe -> {:ok, :complete, %{"message_queue_len" => 0}, []}
       end
+    end
+  end
+
+  # Its process probe tells its target (the test) that it started, and fails
+  # only when the test says so, so the test orders the report against the
+  # probe's timeout.
+  defmodule GatedFailingProvider do
+    @behaviour Insider.Collector.Poller.Provider
+
+    @impl true
+    def vm_sample, do: {:ok, :complete, %{"process_count" => 1}, []}
+
+    @impl true
+    def process_sample(test) do
+      send(test, {:gated_probe, self()})
+      receive(do: (:report -> raise("probe failure")))
     end
   end
 
@@ -110,7 +135,7 @@ defmodule Insider.Collector.PollerTest do
     handle = start_recorder()
     poller = start_poller(handle, targets: [target])
 
-    assert_cycle_completed(poller)
+    run_cycle(poller)
 
     events = recorded_events(handle)
     assert Enum.map(events, & &1.kind) == ["vm_sample", "process_sample"]
@@ -139,16 +164,13 @@ defmodule Insider.Collector.PollerTest do
   test "times out a blocking process probe, observes cleanup, and remains usable" do
     target = spawn(fn -> receive(do: (:stop -> :ok)) end)
     handle = start_recorder()
+    poller = start_poller(handle, targets: [target], provider: ProcessBlockingProvider)
 
-    poller =
-      start_poller(handle,
-        targets: [target],
-        provider: ProcessBlockingProvider,
-        probe_timeout_ms: 10,
-        cycle_timeout_ms: 100
-      )
-
-    assert_cycle_completed(poller)
+    PollerClock.fire(poller, :scheduled_poll)
+    # The VM probe reports in; the blocked process probe's timeout fires.
+    PollerClock.next_timer(poller, :probe_timeout)
+    PollerClock.fire(poller, :probe_timeout)
+    PollerClock.next_timer(poller, :scheduled_poll)
     assert Process.alive?(poller)
 
     assert {:ok, status} = Poller.status(poller)
@@ -158,9 +180,49 @@ defmodule Insider.Collector.PollerTest do
     process_event = recorded_events(handle) |> Enum.find(&(&1.kind == "process_sample"))
     assert process_event.attributes["probe_status"] == "timeout"
     assert process_event.attributes["timeout_cancellation"] == "not_guaranteed"
-    assert process_event.attributes["cleanup"] in ["observed", "uncertain"]
+    # The killed worker's exit reached the poller before its cleanup timer.
+    assert process_event.attributes["cleanup"] == "observed"
 
     send(target, :stop)
+  end
+
+  test "a probe's report decides it however late the worker sends it, while its timeout has not fired" do
+    handle = start_recorder()
+    poller = start_poller(handle, targets: [self()], provider: GatedFailingProvider)
+
+    PollerClock.fire(poller, :scheduled_poll)
+    PollerClock.next_timer(poller, :probe_timeout)
+    process_timeout = PollerClock.next_timer(poller, :probe_timeout)
+    assert_receive {:gated_probe, worker}, 5_000
+    send(worker, :report)
+    PollerClock.next_timer(poller, :scheduled_poll)
+
+    # The timeout that lost the race changes nothing.
+    send(poller, process_timeout)
+    assert {:ok, %{probes_failed: 1, probes_timeout: 0}} = Poller.status(poller)
+  end
+
+  test "a report that reaches the poller after its probe's timeout is discarded" do
+    handle = start_recorder()
+    poller = start_poller(handle, targets: [self()], provider: GatedFailingProvider)
+
+    PollerClock.fire(poller, :scheduled_poll)
+    PollerClock.next_timer(poller, :probe_timeout)
+    assert_receive {:gated_probe, worker}, 5_000
+
+    # The timeout, then the worker's failure report, wait in that order.
+    :ok = :sys.suspend(poller)
+    PollerClock.fire(poller, :probe_timeout)
+    monitor = Process.monitor(worker)
+    send(worker, :report)
+    assert_receive {:DOWN, ^monitor, :process, ^worker, _reason}, 5_000
+    :ok = :sys.resume(poller)
+    PollerClock.next_timer(poller, :scheduled_poll)
+
+    assert {:ok, %{probes_failed: 0, probes_timeout: 1}} = Poller.status(poller)
+    process_event = recorded_events(handle) |> Enum.find(&(&1.kind == "process_sample"))
+    assert process_event.attributes["probe_status"] == "timeout"
+    assert process_event.attributes["cleanup"] == "observed"
   end
 
   test "protects recorder and configured targets without invoking the provider" do
@@ -174,8 +236,10 @@ defmodule Insider.Collector.PollerTest do
         provider: FailingProvider
       )
 
-    assert_cycle_completed(poller)
+    run_cycle(poller)
     assert {:ok, status} = Poller.status(poller)
+    # Only the VM probe ran the provider, and it failed.
+    assert status.probes_started == 1
     assert status.probes_failed == 1
     assert status.probes_protected == 2
 
@@ -200,7 +264,7 @@ defmodule Insider.Collector.PollerTest do
     handle = start_recorder()
     poller = start_poller(handle, targets: [logger], provider: FailingProvider)
 
-    assert_cycle_completed(poller)
+    run_cycle(poller)
     assert {:ok, %{probes_protected: 1, probes_failed: 1}} = Poller.status(poller)
 
     process_event = recorded_events(handle) |> Enum.find(&(&1.kind == "process_sample"))
@@ -216,19 +280,13 @@ defmodule Insider.Collector.PollerTest do
 
     handle = start_recorder()
     default_poller = start_poller(handle, targets: [dead])
-    assert_cycle_completed(default_poller)
+    run_cycle(default_poller)
     assert {:ok, %{probes_exited: 1}} = Poller.status(default_poller)
 
     failing_handle = start_recorder()
+    failing_poller = start_poller(failing_handle, targets: [self()], provider: FailingProvider)
 
-    failing_poller =
-      start_poller(failing_handle,
-        targets: [self()],
-        provider: FailingProvider,
-        cycle_timeout_ms: 5_000
-      )
-
-    assert_cycle_completed(failing_poller)
+    run_cycle(failing_poller)
     assert {:ok, status} = Poller.status(failing_poller)
     assert status.probes_failed == 2
     assert Process.alive?(failing_poller)
@@ -243,32 +301,20 @@ defmodule Insider.Collector.PollerTest do
     targets = [self() | blocked_targets]
     handle = start_recorder()
 
-    poller =
-      start_poller(handle,
-        targets: targets,
-        provider: CoordinatedProvider,
-        interval_ms: 10,
-        probe_timeout_ms: 1_000,
-        cleanup_timeout_ms: 100,
-        cycle_timeout_ms: 1_100
-      )
+    poller = start_poller(handle, targets: targets, provider: CoordinatedProvider)
 
+    PollerClock.fire(poller, :scheduled_poll)
     assert_receive {:coordinated_probe_started, worker}, 5000
     assert {:ok, %{probe_active: true}} = Poller.status(poller)
     assert {:ok, %{timer_scheduled: false}} = Poller.status(poller)
-    assert {:messages, messages} = Process.info(poller, :messages)
-    refute Enum.any?(messages, &match?({:scheduled_poll, _token}, &1))
+    refute_received {:poller_timer, ^poller, {:scheduled_poll, _token}, _delay_ms}
 
     :sys.replace_state(poller, fn state ->
-      %{
-        state
-        | config: %{state.config | interval_ms: 60_000},
-          cycle: %{state.cycle | deadline_us: System.monotonic_time(:microsecond) - 1}
-      }
+      put_in(state, [:cycle, :deadline_us], PollerClock.monotonic_us() - 1)
     end)
 
     send(worker, :complete_probe)
-    assert_cycle_completed(poller)
+    PollerClock.next_timer(poller, :scheduled_poll)
     assert {:ok, status} = Poller.status(poller)
     assert status.cycles_truncated == 1
     assert status.probes_started == 2
@@ -287,19 +333,19 @@ defmodule Insider.Collector.PollerTest do
       start_poller(handle,
         targets: [self(), unstarted_target],
         provider: CoordinatedProvider,
-        probe_timeout_ms: 1_000,
-        cleanup_timeout_ms: 100,
-        cycle_timeout_ms: 1_100
+        cleanup_timeout_ms: 100
       )
 
+    PollerClock.fire(poller, :scheduled_poll)
     assert_receive {:coordinated_probe_started, worker}, 5000
 
+    # 50 ms remain of the cycle, less than the 100 ms cleanup reserve.
     :sys.replace_state(poller, fn state ->
-      put_in(state, [:cycle, :deadline_us], System.monotonic_time(:microsecond) + 50_000)
+      put_in(state, [:cycle, :deadline_us], PollerClock.monotonic_us() + 50_000)
     end)
 
     send(worker, :complete_probe)
-    assert_cycle_completed(poller)
+    PollerClock.next_timer(poller, :scheduled_poll)
 
     assert {:ok, status} = Poller.status(poller)
     assert status.probes_started == 2
@@ -319,7 +365,9 @@ defmodule Insider.Collector.PollerTest do
     {:ok, handle} = Recorder.handle(recorder)
     GenServer.stop(recorder)
 
-    poller = start_poller(handle)
+    # The node's own clock and timers: whether the VM probe completes or
+    # times out, its one event is dropped.
+    poller = start_poller(handle, clock: Clock)
     assert_cycle_completed(poller)
     assert {:ok, %{recorder_dropped: 1, events_recorded: 0}} = Poller.status(poller)
     assert Process.alive?(poller)
@@ -329,7 +377,7 @@ defmodule Insider.Collector.PollerTest do
     handle = start_recorder()
     poller = start_poller(handle, targets: [self()], provider: OversizedProvider)
 
-    assert_cycle_completed(poller)
+    run_cycle(poller)
     assert {:ok, %{probes_failed: 2, events_invalid: 0}} = Poller.status(poller)
 
     assert Enum.all?(recorded_events(handle), fn event ->
@@ -341,14 +389,10 @@ defmodule Insider.Collector.PollerTest do
   test "an abnormal collector exit takes its active probe worker down" do
     handle = start_recorder()
 
-    poller =
-      start_poller(handle,
-        provider: VmBlockingProvider,
-        probe_timeout_ms: 1_000,
-        cycle_timeout_ms: 1_010
-      )
+    poller = start_poller(handle, provider: VmBlockingProvider)
 
-    assert_eventually(fn -> match?({:ok, %{probe_active: true}}, Poller.status(poller)) end)
+    PollerClock.fire(poller, :scheduled_poll)
+    PollerClock.next_timer(poller, :probe_timeout)
     worker = :sys.get_state(poller).inflight.worker
     worker_monitor = Process.monitor(worker)
     Process.unlink(poller)
@@ -362,14 +406,14 @@ defmodule Insider.Collector.PollerTest do
     handle = start_recorder()
 
     {:ok, poller} =
-      Poller.start_link(
-        handle,
-        base_options()
-        |> Keyword.put(:provider, PartialProvider)
-      )
+      Poller.start_link(handle, Keyword.put(base_options(), :provider, PartialProvider))
 
     send(poller, {:unrelated, String.duplicate("ignored", 10)})
-    assert_cycle_completed(poller)
+    # The poller schedules its first cycle after initial_delay_ms, and the
+    # next interval_ms after it ends.
+    assert_receive {:poller_timer, ^poller, {:scheduled_poll, _token} = first, 0}, 5_000
+    send(poller, first)
+    assert_receive {:poller_timer, ^poller, {:scheduled_poll, _token}, 60_000}, 5_000
     assert {:ok, %{probes_partial: 1, cycles_completed: 1}} = Poller.status(poller)
 
     assert [event] = recorded_events(handle)
@@ -380,18 +424,10 @@ defmodule Insider.Collector.PollerTest do
   test "quiesce accounts for an in-flight probe and permanently rejects timer races" do
     handle = start_recorder()
 
-    poller =
-      start_poller(handle,
-        initial_delay_ms: 60_000,
-        targets: [self()],
-        provider: CoordinatedProvider,
-        probe_timeout_ms: 1_000,
-        cleanup_timeout_ms: 100,
-        cycle_timeout_ms: 1_100
-      )
+    poller = start_poller(handle, targets: [self()], provider: CoordinatedProvider)
 
-    %{timer: {_timer, scheduled_token}} = :sys.get_state(poller)
-    send(poller, {:scheduled_poll, scheduled_token})
+    scheduled_poll = PollerClock.next_timer(poller, :scheduled_poll)
+    send(poller, scheduled_poll)
     assert_receive {:coordinated_probe_started, worker}, 5000
 
     deadline = System.monotonic_time(:millisecond) + 500
@@ -411,7 +447,7 @@ defmodule Insider.Collector.PollerTest do
     assert status.probes_started == 2
     {:ok, recorder_before} = Recorder.status(handle)
 
-    send(poller, {:scheduled_poll, scheduled_token})
+    send(poller, scheduled_poll)
     assert {:ok, ^status} = Poller.status(poller)
     assert {:ok, ^recorder_before} = Recorder.status(handle)
     assert {:ok, ^status} = Poller.quiesce(poller, deadline, 50)
@@ -420,15 +456,10 @@ defmodule Insider.Collector.PollerTest do
   test "quiesce timeout is responsive and never proves an active worker quiescent" do
     handle = start_recorder()
 
-    poller =
-      start_poller(handle,
-        provider: VmBlockingProvider,
-        probe_timeout_ms: 1_000,
-        cleanup_timeout_ms: 100,
-        cycle_timeout_ms: 1_100
-      )
+    poller = start_poller(handle, provider: VmBlockingProvider)
 
-    assert_eventually(fn -> match?({:ok, %{probe_active: true}}, Poller.status(poller)) end)
+    PollerClock.fire(poller, :scheduled_poll)
+    PollerClock.next_timer(poller, :probe_timeout)
     started_at = System.monotonic_time(:millisecond)
 
     assert {:error, :request_expired} =
@@ -466,7 +497,7 @@ defmodule Insider.Collector.PollerTest do
     handle = start_recorder()
     poller = start_poller(handle, provider: KilledProvider)
 
-    assert_cycle_completed(poller)
+    run_cycle(poller)
     assert {:ok, %{probes_failed: 1}} = Poller.status(poller)
     assert Process.alive?(poller)
   end
@@ -475,21 +506,17 @@ defmodule Insider.Collector.PollerTest do
     handle = start_recorder()
     poller = start_poller(handle, provider: InvalidEventProvider)
 
-    assert_cycle_completed(poller)
+    run_cycle(poller)
     assert {:ok, %{events_invalid: 1, events_recorded: 0}} = Poller.status(poller)
   end
 
   test "graceful collector shutdown kills and demonitor its active worker" do
     handle = start_recorder()
 
-    poller =
-      start_poller(handle,
-        provider: VmBlockingProvider,
-        probe_timeout_ms: 1_000,
-        cycle_timeout_ms: 1_010
-      )
+    poller = start_poller(handle, provider: VmBlockingProvider)
 
-    assert_eventually(fn -> match?({:ok, %{probe_active: true}}, Poller.status(poller)) end)
+    PollerClock.fire(poller, :scheduled_poll)
+    PollerClock.next_timer(poller, :probe_timeout)
     worker = :sys.get_state(poller).inflight.worker
     monitor = Process.monitor(worker)
     GenServer.stop(poller)
@@ -500,14 +527,10 @@ defmodule Insider.Collector.PollerTest do
   test "unconfirmed cleanup quarantines the same worker without advancing" do
     handle = start_recorder()
 
-    poller =
-      start_poller(handle,
-        provider: VmBlockingProvider,
-        probe_timeout_ms: 1_000,
-        cycle_timeout_ms: 1_010
-      )
+    poller = start_poller(handle, provider: VmBlockingProvider)
 
-    assert_eventually(fn -> match?({:ok, %{probe_active: true}}, Poller.status(poller)) end)
+    PollerClock.fire(poller, :scheduled_poll)
+    PollerClock.next_timer(poller, :probe_timeout)
     running = :sys.get_state(poller)
     token = running.inflight.token
 
@@ -582,6 +605,9 @@ defmodule Insider.Collector.PollerTest do
     assert {:error, :invalid_options} =
              Config.new(start_recorder(), Keyword.put(base_options(), :protected_targets, []))
 
+    assert {:error, :invalid_options} =
+             Config.new(start_recorder(), Keyword.put(base_options(), :clock, ErlangProvider))
+
     Enum.each(targets, &send(&1, :stop))
   end
 
@@ -598,7 +624,7 @@ defmodule Insider.Collector.PollerTest do
     handle
   end
 
-  defp start_poller(handle, overrides \\ []) do
+  defp start_poller(handle, overrides) do
     options = Keyword.merge(base_options(), overrides)
     {:ok, poller} = Poller.start_link(handle, options)
     poller
@@ -608,6 +634,7 @@ defmodule Insider.Collector.PollerTest do
     [
       authority: "poller-test",
       boot_id: "boot-test",
+      clock: PollerClock,
       clock_id: "monotonic-us",
       initial_delay_ms: 0,
       interval_ms: 60_000,
@@ -652,6 +679,13 @@ defmodule Insider.Collector.PollerTest do
       redactions: [],
       extensions: %{}
     )
+  end
+
+  # Runs one cycle of a poller on `PollerClock`, whose probes end with their
+  # workers' reports: the poller schedules its next cycle when this one ends.
+  defp run_cycle(poller) do
+    PollerClock.fire(poller, :scheduled_poll)
+    PollerClock.next_timer(poller, :scheduled_poll)
   end
 
   defp assert_cycle_completed(poller) do

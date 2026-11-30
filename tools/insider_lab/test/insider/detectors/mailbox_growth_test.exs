@@ -11,6 +11,7 @@ defmodule Insider.Detectors.MailboxGrowthTest do
   alias Insider.Fixtures
   alias Insider.Identity.Subject
   alias Insider.Recorder
+  alias Insider.Test.PollerClock
 
   defmodule SequenceProvider do
     @behaviour Insider.Collector.Poller.Provider
@@ -439,29 +440,23 @@ defmodule Insider.Detectors.MailboxGrowthTest do
 
     {:ok, handle} = Recorder.handle(recorder)
 
+    # On `PollerClock` the test runs exactly three cycles, and each probe
+    # reports its sample however late the runtime schedules its worker.
     {:ok, poller} =
       Poller.start_link(handle,
         authority: "mailbox-integration",
         boot_id: "boot-integration",
+        clock: PollerClock,
         clock_id: "monotonic-us",
         initial_delay_ms: 0,
-        interval_ms: 10,
         source_instance_id: "poller-integration",
         targets: [sample_agent],
-        provider: SequenceProvider,
-        # A loaded host may delay a probe; a timed-out probe would record an
-        # unavailable sample and end the run of three before it qualifies.
-        probe_timeout_ms: 1_000,
-        cleanup_timeout_ms: 10,
-        cycle_timeout_ms: 1_010
+        provider: SequenceProvider
       )
 
-    assert_eventually(
-      fn ->
-        match?({:ok, %{cycles_completed: completed}} when completed >= 3, Poller.status(poller))
-      end,
-      10_000
-    )
+    for _cycle <- 1..3, do: PollerClock.fire(poller, :scheduled_poll)
+    # The poller schedules the next cycle once the third has ended.
+    PollerClock.next_timer(poller, :scheduled_poll)
 
     GenServer.stop(poller)
     trigger = %{sample(10_000, 0, 0) | source: "agent", kind: "invariant_failed", subject: nil}
@@ -469,7 +464,7 @@ defmodule Insider.Detectors.MailboxGrowthTest do
     assert {:ok, snapshot} = Recorder.snapshot(handle)
 
     # The detector's window is checked against the Recorder's receipt times,
-    # which depend on how promptly the host schedules the 10 ms cycles; three
+    # which depend on how promptly the host schedules the cycles; three
     # samples took more than 100 ms on a loaded CI runner. The window under
     # test here is the contract of the evidence (consecutive cycles, queue
     # growth, no reductions), not the host's scheduling, so it is the
@@ -493,17 +488,6 @@ defmodule Insider.Detectors.MailboxGrowthTest do
     GenServer.stop(recorder)
     Agent.stop(sample_agent)
     outputs
-  end
-
-  defp assert_eventually(assertion, attempts \\ 1_000)
-  defp assert_eventually(assertion, 0), do: assert(assertion.())
-
-  defp assert_eventually(assertion, attempts) do
-    if assertion.() do
-      :ok
-    else
-      receive after: (1 -> assert_eventually(assertion, attempts - 1))
-    end
   end
 
   defp sample(sequence, queue, reductions, options \\ []) do

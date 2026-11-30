@@ -11,10 +11,13 @@ defmodule Insider.Collector.Poller.ProcessEvidenceTest do
   alias Insider.Event
   alias Insider.Policy.ProtectedTargets
   alias Insider.Recorder
+  alias Insider.Test.PollerClock
 
-  # Each VM sample waits for the test, so the test steps the poller one
-  # cycle at a time: when cycle N's VM probe reports in, every event of
-  # cycle N - 1 is recorded.
+  # The pollers here run on `PollerClock`: a cycle starts when the test
+  # delivers its scheduled poll, no deadline passes and no probe times out
+  # on its own, and each VM sample waits for the test. So the test steps the
+  # poller one cycle at a time, and when cycle N's VM probe reports in, every
+  # event of cycle N - 1 is recorded, whatever the runtime's scheduling.
   @listener __MODULE__.Listener
 
   defmodule GatedProvider do
@@ -99,8 +102,8 @@ defmodule Insider.Collector.Poller.ProcessEvidenceTest do
 
   # A scan whose every process_info answer costs `@step_us`, as on a node
   # whose processes are busy: each answer waits for its target to be
-  # scheduled. The clock is the scan's own, so the slowness is
-  # deterministic while the Poller's probe timer runs on real time.
+  # scheduled. Its clock starts at the poller's, which set the scan's
+  # deadlines, so the slowness is deterministic.
   defmodule SlowScanProvider do
     @behaviour Insider.Collector.Poller.Provider
 
@@ -119,7 +122,7 @@ defmodule Insider.Collector.Poller.ProcessEvidenceTest do
     # nothing behind whether it completes or its worker is killed.
     @impl true
     def process_top(previous, options) do
-      start = System.monotonic_time(:microsecond)
+      start = options.clock.()
       steps = :counters.new(1, [])
 
       clock = fn ->
@@ -170,14 +173,10 @@ defmodule Insider.Collector.Poller.ProcessEvidenceTest do
       secret = "mailbox-secret-#{System.unique_integer([:positive])}"
       backlog = backed_up(Backlog, 500, secret)
 
-      {handle, poller} =
-        uncut([1], fn ->
-          handle = start_recorder()
-          poller = start_poller(handle, top_processes: 5, top_ets_tables: 10)
-          step(1)
-          step(2)
-          {handle, poller}
-        end)
+      handle = start_recorder()
+      poller = start_poller(handle, top_processes: 5, top_ets_tables: 10)
+      step(1)
+      step(2)
 
       [process_top, ets_top, vm] = cycle_events(handle, "1")
       assert {process_top.kind, ets_top.kind, vm.kind} == {"process_top", "ets_top", "vm_sample"}
@@ -212,20 +211,16 @@ defmodule Insider.Collector.Poller.ProcessEvidenceTest do
 
       # Cycle 1's scan has run when its VM probe reports in; the burner
       # works before cycle 2's scan. A delta needs both scans complete.
-      {handle, poller} =
-        uncut([1, 2], fn ->
-          handle = start_recorder()
-          poller = start_poller(handle, top_processes: 5)
-          gate = step_hold(1)
-          send(burner, {:burn, self()})
-          # The burner's work, not a deadline, is waited for: with coverage
-          # on a loaded 2-vCPU runner it took longer than the 100 ms default.
-          assert_receive :burned, 5_000
-          continue(gate)
-          step(2)
-          step(3)
-          {handle, poller}
-        end)
+      handle = start_recorder()
+      poller = start_poller(handle, top_processes: 5)
+      gate = step_hold(1)
+      send(burner, {:burn, self()})
+      # The burner's work, not a deadline, is waited for: with coverage
+      # on a loaded 2-vCPU runner it took longer than the 100 ms default.
+      assert_receive :burned, 5_000
+      continue(gate)
+      step(2)
+      step(3)
 
       [scan] = cycle_events(handle, "2") |> Enum.filter(&(&1.kind == "process_top"))
       metrics = scan.attributes["metrics"]
@@ -238,14 +233,10 @@ defmodule Insider.Collector.Poller.ProcessEvidenceTest do
     end
 
     test "Insider's own processes and tables are summed apart and reported next to the VM totals" do
-      {handle, poller} =
-        uncut([1], fn ->
-          handle = start_recorder()
-          poller = start_poller(handle, top_processes: 5, top_ets_tables: 10)
-          step(1)
-          step(2)
-          {handle, poller}
-        end)
+      handle = start_recorder()
+      poller = start_poller(handle, top_processes: 5, top_ets_tables: 10)
+      step(1)
+      step(2)
 
       [process_top, ets_top, vm] = cycle_events(handle, "1")
 
@@ -275,14 +266,10 @@ defmodule Insider.Collector.Poller.ProcessEvidenceTest do
     test "a host-protected process is counted and never read" do
       backlog = backed_up(Backlog, 10, "unused")
 
-      {handle, poller} =
-        uncut([1], fn ->
-          handle = start_recorder()
-          poller = start_poller(handle, top_processes: 5, host_protected_targets: [backlog])
-          step(1)
-          step(2)
-          {handle, poller}
-        end)
+      handle = start_recorder()
+      poller = start_poller(handle, top_processes: 5, host_protected_targets: [backlog])
+      step(1)
+      step(2)
 
       [process_top, _vm] = cycle_events(handle, "1")
       refute Names.pid(backlog) in ranked(process_top, ["by_message_queue_len", "by_memory"])
@@ -330,19 +317,14 @@ defmodule Insider.Collector.Poller.ProcessEvidenceTest do
     test "a scan that times out leaves the VM sample partial, never silently without a footprint" do
       handle = start_recorder()
 
-      poller =
-        start_poller(handle,
-          provider: BlockingScanProvider,
-          top_processes: 5,
-          # The scan blocks for ever, so any budget times it out. The VM probe
-          # waits for this test to step it under the same budget: 20 ms timed
-          # it out too on a loaded 2-vCPU runner.
-          probe_timeout_ms: 1_000,
-          cycle_timeout_ms: 5_000
-        )
+      poller = start_poller(handle, provider: BlockingScanProvider, top_processes: 5)
 
-      step(1)
-      step(2)
+      PollerClock.fire(poller, :scheduled_poll)
+      # The scan blocks for ever: the test delivers its timeout.
+      PollerClock.fire(poller, :probe_timeout)
+      continue(vm_probe())
+      # The next cycle is scheduled once this one has ended.
+      PollerClock.next_timer(poller, :scheduled_poll)
 
       [process_top, vm] = cycle_events(handle, "1")
       assert process_top.attributes["probe_status"] == "timeout"
@@ -369,14 +351,10 @@ defmodule Insider.Collector.Poller.ProcessEvidenceTest do
     end
 
     test "rankings cut to the event bound keep a complete footprint" do
-      {handle, poller} =
-        uncut([1], fn ->
-          handle = start_recorder()
-          poller = start_poller(handle, provider: ByteBoundScanProvider, top_processes: 5)
-          step(1)
-          step(2)
-          {handle, poller}
-        end)
+      handle = start_recorder()
+      poller = start_poller(handle, provider: ByteBoundScanProvider, top_processes: 5)
+      step(1)
+      step(2)
 
       [process_top, vm] = cycle_events(handle, "1")
       assert "event_bytes" in process_top.attributes["unavailable"]
@@ -720,57 +698,20 @@ defmodule Insider.Collector.Poller.ProcessEvidenceTest do
 
   defp step(cycle), do: cycle |> step_hold() |> continue()
 
+  # Cycle `cycle` starts when the test delivers its scheduled poll, and its
+  # VM probe then waits for the test.
   defp step_hold(_cycle) do
+    assert_receive {:poller_timer, poller, {:scheduled_poll, _token} = poll, _delay_ms}, 5_000
+    send(poller, poll)
+    vm_probe()
+  end
+
+  defp vm_probe do
     assert_receive {:vm_probe, worker}, 5_000
     worker
   end
 
   defp continue(worker), do: send(worker, :continue)
-
-  # A process scan stops at 5/8 of its probe timeout, which is at most 1 s.
-  # With coverage on a loaded 2-vCPU runner it can stop before it reaches
-  # every process, and then it honestly reports `scan_deadline`, an
-  # incomplete Insider footprint, and no reductions delta in the next scan.
-  # A test whose claim is about a scan that reached every process runs its
-  # `scenario` (start a poller and step it; returns `{handle, poller}`) until
-  # no process scan of the given `cycles` was cut, at most 5 times. Tests of
-  # the cut itself assert the incomplete result instead.
-  defp uncut(cycles, scenario, attempts \\ 5)
-
-  defp uncut(_cycles, _scenario, 0),
-    do: flunk("every attempt had a process scan cut by its deadline")
-
-  defp uncut(cycles, scenario, attempts) do
-    {handle, poller} = scenario.()
-
-    if Enum.any?(cycles, &cut?(handle, &1)) do
-      stop(poller)
-      drain_probes()
-      uncut(cycles, scenario, attempts - 1)
-    else
-      {handle, poller}
-    end
-  end
-
-  # Cut by its deadline, or so slow that the probe itself timed out.
-  defp cut?(handle, cycle) do
-    handle
-    |> cycle_events(Integer.to_string(cycle))
-    |> Enum.any?(fn event ->
-      event.kind == "process_top" and
-        (event.attributes["probe_status"] not in ["complete", "partial"] or
-           "scan_deadline" in event.attributes["unavailable"])
-    end)
-  end
-
-  # A stopped poller's VM probe may have reported already.
-  defp drain_probes do
-    receive do
-      {:vm_probe, _worker} -> drain_probes()
-    after
-      0 -> :ok
-    end
-  end
 
   defp stop(poller) do
     monitor = Process.monitor(poller)
@@ -816,13 +757,15 @@ defmodule Insider.Collector.Poller.ProcessEvidenceTest do
     handle
   end
 
+  # A process scan's deadlines fall at 5/8 and 7/8 of its probe timeout on
+  # the poller's clock; the slow scan's own clock reaches the first.
   defp start_poller(handle, overrides) do
     options =
       Keyword.merge(
         base_options() ++
           [
+            clock: PollerClock,
             provider: GatedProvider,
-            interval_ms: 10,
             probe_timeout_ms: 1_000,
             cycle_timeout_ms: 5_000
           ],

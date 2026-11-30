@@ -1,6 +1,7 @@
 defmodule Insider.Collector.Poller.Config do
   @moduledoc false
 
+  alias Insider.Collector.Poller.Clock
   alias Insider.Protocol.Value
   alias Insider.Policy.ProtectedTargets
   alias Insider.Recorder.Handle
@@ -8,6 +9,7 @@ defmodule Insider.Collector.Poller.Config do
   @required [:authority, :boot_id, :clock_id]
   @optional [
     :cleanup_timeout_ms,
+    :clock,
     :cycle_timeout_ms,
     :initial_delay_ms,
     :interval_ms,
@@ -36,6 +38,7 @@ defmodule Insider.Collector.Poller.Config do
     :authority,
     :boot_id,
     :cleanup_timeout_ms,
+    :clock,
     :clock_id,
     :cycle_timeout_ms,
     :initial_delay_ms,
@@ -59,6 +62,7 @@ defmodule Insider.Collector.Poller.Config do
           authority: String.t(),
           boot_id: String.t(),
           cleanup_timeout_ms: pos_integer(),
+          clock: module(),
           clock_id: String.t(),
           cycle_timeout_ms: pos_integer(),
           initial_delay_ms: non_neg_integer(),
@@ -116,6 +120,7 @@ defmodule Insider.Collector.Poller.Config do
       authority: copy(Keyword.fetch!(options, :authority)),
       boot_id: copy(Keyword.fetch!(options, :boot_id)),
       cleanup_timeout_ms: Keyword.get(options, :cleanup_timeout_ms, 10),
+      clock: Keyword.get(options, :clock, Clock),
       clock_id: copy(Keyword.fetch!(options, :clock_id)),
       cycle_timeout_ms: Keyword.get(options, :cycle_timeout_ms, 250),
       initial_delay_ms: Keyword.get(options, :initial_delay_ms, 1_000),
@@ -165,6 +170,7 @@ defmodule Insider.Collector.Poller.Config do
     bounded_string?(config.authority, 128) and bounded_string?(config.boot_id, 128) and
       bounded_string?(config.clock_id, 128) and bounded_string?(config.node, 256) and
       bounded_string?(config.source_instance_id, 128) and provider?(config.provider) and
+      clock?(config.clock) and
       target_list?(config.targets) and
       target_list?(config.host_protected_targets) and
       ProtectedTargets.valid?(config.protected_target_policy) and
@@ -189,6 +195,12 @@ defmodule Insider.Collector.Poller.Config do
         Code.ensure_loaded?(provider) and
         function_exported?(provider, :vm_sample, 0) and
         function_exported?(provider, :process_sample, 1)
+
+  defp clock?(clock),
+    do:
+      is_atom(clock) and Code.ensure_loaded?(clock) and
+        function_exported?(clock, :monotonic_us, 0) and
+        function_exported?(clock, :send_after, 3)
 
   # The whole-node scans are optional provider callbacks.
   defp scans_provided?(config) do
