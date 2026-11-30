@@ -34,10 +34,14 @@ defmodule Insider.Live.SlotWorker do
          }}
       ])
 
+    # The worker holds its slot until it exits, so the call returns only
+    # once it has: a caller's next call never finds its own last worker's
+    # slot taken. A worker exits right after it replies, and `:kill` cannot
+    # be trapped, so neither wait is open-ended.
     receive do
       {^reply_to, result} ->
-        Process.demonitor(monitor, [:flush])
         true = :erlang.unalias(reply_to)
+        await_exit(pid, monitor)
         result
 
       {:DOWN, ^monitor, :process, ^pid, _reason} ->
@@ -47,9 +51,13 @@ defmodule Insider.Live.SlotWorker do
       Keyword.fetch!(options, :await_ms) ->
         true = :erlang.unalias(reply_to)
         Process.exit(pid, :kill)
-        Process.demonitor(monitor, [:flush])
+        await_exit(pid, monitor)
         {:error, Error.new("timeout")}
     end
+  end
+
+  defp await_exit(pid, monitor) do
+    receive do: ({:DOWN, ^monitor, :process, ^pid, _reason} -> :ok)
   end
 
   defp work(reply_to, slots, work) do

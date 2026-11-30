@@ -27,6 +27,13 @@ and releases follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   its events a shared subject, trace, and operation, as a collector's are;
   its p95 on the development host fell from 233 to 37 us per record (budget
   50 us).
+- Back-to-back `discover` calls, and back-to-back inspections (`process`,
+  `bin_leak`, `ports`, `alloc`), are no longer answered `busy` while
+  nothing runs. A call returned when its worker replied, but the worker
+  held its slot until it exited a moment later, so a caller's next calls
+  could find both slots held by workers that had already finished. A call
+  now returns once its worker has exited, and a worker killed for being
+  late has given its slot back before the call answers `timeout`.
 
 ## [0.1.5] - 2026-11-30
 
