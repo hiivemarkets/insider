@@ -1632,7 +1632,7 @@ defmodule Insider.LiveTest do
 
   test "the Poller names a backed-up process, watches it, and reports Insider's footprint apart" do
     {:ok, backlog} = GenServer.start(__MODULE__.Backlog, self(), name: __MODULE__.Backlog)
-    on_exit(fn -> Process.exit(backlog, :kill) end)
+    on_exit(fn -> Insider.Test.Names.kill(backlog) end)
     test = self()
     spawn(fn -> GenServer.call(backlog, {:block, test}, :infinity) end)
     assert_receive {:blocked, ^backlog}
@@ -1703,7 +1703,7 @@ defmodule Insider.LiveTest do
 
   test "the growing-mailbox recipe runs as written: digest, find the process, then amend to watch it" do
     {:ok, backlog} = GenServer.start(__MODULE__.Backlog, self(), name: __MODULE__.Backlog)
-    on_exit(fn -> Process.exit(backlog, :kill) end)
+    on_exit(fn -> Insider.Test.Names.kill(backlog) end)
     test = self()
     spawn(fn -> GenServer.call(backlog, {:block, test}, :infinity) end)
     assert_receive {:blocked, ^backlog}

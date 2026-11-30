@@ -164,7 +164,7 @@ defmodule Insider.Collector.Poller.ProcessEvidenceTest do
   end
 
   setup do
-    Process.register(self(), @listener)
+    Insider.Test.Names.register_self(@listener)
     :ok
   end
 

@@ -274,7 +274,7 @@ defmodule Insider.Live.InspectTest do
   describe "bin_leak" do
     test "names the process that keeps sub-binaries after a collection apart from one that frees garbage" do
       {:ok, holder} = GenServer.start(Server, self(), name: __MODULE__.ImageCache)
-      on_exit(fn -> Process.exit(holder, :kill) end)
+      on_exit(fn -> Insider.Test.Names.kill(holder) end)
       Enum.each(1..20, fn _ -> GenServer.call(holder, :hold) end)
 
       assert {:ok, result} = Live.bin_leak(%{"top" => 3})
@@ -298,7 +298,7 @@ defmodule Insider.Live.InspectTest do
     # reading the head of the document concluded bin_leak did not name it.
     test "the biggest holder comes first in the document, named, ahead of the garbage list" do
       {:ok, holder} = GenServer.start(Server, self(), name: __MODULE__.ImageCache)
-      on_exit(fn -> Process.exit(holder, :kill) end)
+      on_exit(fn -> Insider.Test.Names.kill(holder) end)
       Enum.each(1..20, fn _ -> GenServer.call(holder, :hold) end)
       {:ok, litter} = GenServer.start(Server, self())
       on_exit(fn -> Process.exit(litter, :kill) end)
@@ -335,7 +335,7 @@ defmodule Insider.Live.InspectTest do
 
     test "human text names the biggest holder first and separates garbage" do
       {:ok, holder} = GenServer.start(Server, self(), name: __MODULE__.ImageCache)
-      on_exit(fn -> Process.exit(holder, :kill) end)
+      on_exit(fn -> Insider.Test.Names.kill(holder) end)
       Enum.each(1..20, fn _ -> GenServer.call(holder, :hold) end)
 
       assert {:ok, %{"text" => text} = result} = Live.bin_leak(%{"top" => 3, "human" => true})
@@ -882,7 +882,11 @@ defmodule Insider.Live.InspectTest do
       # Cleanup first, so a failed wait never leaves the socket owners (and
       # their registered names and udp ports) to the tests after this one;
       # opening 200 sockets can take longer than the default 100 ms under load.
-      on_exit(fn -> Enum.each(owners, &send(&1, :stop)) end)
+      on_exit(fn ->
+        Enum.each(owners, &send(&1, :stop))
+        Enum.each(owners, &Insider.Test.Names.await_exit/1)
+      end)
+
       for owner <- owners, do: assert_receive({:open, ^owner}, 5_000)
       assert {:ok, %{"session_id" => _id}} = Live.start(%{"components" => ["logger"]})
 
