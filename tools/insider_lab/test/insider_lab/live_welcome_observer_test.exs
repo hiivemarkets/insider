@@ -544,6 +544,12 @@ defmodule Insider.Lab.LiveWelcomeObserverTest do
 
     assert marked["result"]["next"] ==
              ~s(mix insider.live digest "${N[@]}" --session #{id} --since-mark --human)
+
+    # Called directly in the same node, the mark names the in-node call.
+    {:ok, direct} = :peer.call(context.peer, Insider.Live, :mark, [id, %{"label" => "direct"}])
+
+    assert direct["next"] ==
+             ~s|Insider.Live.digest("#{id}", %{"human" => true, "since" => "mark"})|
   end
 
   test "the escript leaves a mark label, captured events and keys as the node wrote them",

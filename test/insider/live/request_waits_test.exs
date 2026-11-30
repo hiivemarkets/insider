@@ -92,7 +92,7 @@ defmodule Insider.Live.RequestWaitsTest do
     assert wait =~
              ~r/^  1\. Pre-handler wait: 1 of 2 requests waited 100 ms or more; slowest 3\.1 s POST \/api\/graphql 200 \(Mozilla\/5\.0\) at \d\d:\d\d:\d\d, before Phoenix's endpoint telemetry/
 
-    assert next =~ "next: mix insider.live process \"${N[@]}\" --name Phoenix.CodeReloader.Server"
+    assert next =~ ~s|next: Insider.Live.process(%{"name" => "Phoenix.CodeReloader.Server"})|
     assert [%{"kind" => "pre_handler_wait"}] = digest["anomalies"]
 
     assert {:ok, trace} = Live.trace(id, @trace, %{"human" => true})

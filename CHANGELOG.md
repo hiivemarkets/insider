@@ -7,6 +7,48 @@ and releases follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-11-30
+
+A patch release for agents that call `Insider.Live` in the node, through
+Tidewave `project_eval` or a remote shell: argument mistakes come back with
+the corrected call, malformed options list what they accept, and suggested
+commands are calls they can run.
+
+### Fixed
+
+- Called in the node, the commands a result suggests are the Elixir call
+  to run there, not an observer command the host app has no Mix task for.
+  A mark's `next` is
+  `Insider.Live.digest("live-1", %{"human" => true, "since" => "mark"})`,
+  and the same holds for a handoff's `resume`, each hint's and anomaly's
+  `command`, the `Next:` and `next:` lines of a human `text`, and the
+  baseline's clear command. Called through `Insider.Live.JSON`, they name
+  `Insider.Live.JSON`. The observer (`insider-lab live` and
+  `mix insider.live`) still prints its own command lines in the form it
+  was run with.
+- `events_since(id, %{"cursor" => 4, "limit" => 100})` put the map in the
+  cursor's place and failed with a general `invalid_cursor`. It is still
+  refused, never accepted as a second calling convention, but the error now
+  says the cursor argument is an options map, names the signature
+  `events_since(session_id, cursor, options)` in `signature` and its
+  message, and gives the corrected call in `hint`:
+  `Insider.Live.events_since("live-1", 4, %{"limit" => 100})`. The same
+  holds for a map in `trace/3`'s trace id and in the session id of every
+  operation that takes one with options (`invalid_options`, `field`
+  naming the argument).
+
+### Added
+
+- `invalid_options` errors for options with a fixed set of values or forms
+  carry `accepted`. A digest's `since` lists `latest-DURATION`,
+  `latest-N`, an integer receipt (0 is the session start), `mark` and
+  `mark:LABEL`, each with its meaning; `disclosure`, `components`,
+  `logger_level`, `calls_results` and a report's `category` list their
+  values; an unknown option lists the options the operation takes.
+- The welcome's Tidewave transport says arguments are positional and
+  suggested commands are in-node calls (`calls`), and its `errors` say
+  what `accepted`, `signature` and `hint` carry (`note`).
+
 ## [0.1.4] - 2026-11-19
 
 A patch release for a busy session: eviction advice never suggests a

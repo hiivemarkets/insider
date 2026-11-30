@@ -4,9 +4,10 @@ defmodule Insider.Lab.Live.Invocation do
   # The form an observer command was run with: `mix insider.live` (the Mix
   # task, the default) or `insider-lab live` (the escript). Help and usage
   # errors are built in that form, and `document/2` rewrites the commands the
-  # target wrote from the Mix task's form to the one that was run. The target
-  # itself always writes the Mix task's form, because it is also called
-  # directly from Elixir.
+  # target wrote from the Mix task's form to the one that was run. The
+  # observer calls each operation through `Insider.Live.Observed`, so the
+  # target writes its commands in the Mix task's form; called directly in
+  # the node, it writes Elixir calls instead.
   #
   # Only the fields that carry commands are rewritten: the welcome, a
   # result's `next`, `help`, `resume` commands and `Next:` lines, the

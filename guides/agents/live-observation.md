@@ -47,7 +47,13 @@ invocations, and a longer guide.
   `mix escript.build` once in the checkout, then `./insider-lab live …`): it
   starts no Mix, so neither notice appears.
 - Tidewave: `project_eval` with `Insider.Live.JSON.welcome()`, or
-  `Insider.Live.JSON.welcome(%{"full" => true})`.
+  `Insider.Live.JSON.welcome(%{"full" => true})`. Arguments are positional
+  with the options map last: read with
+  `Insider.Live.JSON.events_since(id, cursor, %{"limit" => 100})`, the
+  cursor second. An options map in a positional argument's place is refused
+  with `hint`, the corrected call. Called in the node, `next`, `resume` and
+  hint and anomaly commands are the Elixir call to run in the node, such as
+  `Insider.Live.JSON.digest(id, %{"human" => true, "since" => "mark"})`.
 - `capabilities` carries `welcome.hash` and the same commands, so you learn
   about the document even if you skipped it.
 

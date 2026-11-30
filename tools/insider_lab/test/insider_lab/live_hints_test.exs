@@ -98,13 +98,16 @@ defmodule Insider.Lab.LiveHintsTest do
         :ok
       )
 
-    # Crash reports are never summarised; the Logger message is.
+    # Crash reports are never summarised; the Logger message is. The digest
+    # is finished as the observer's call finishes it, with command lines.
     digest =
       [crash(1), crash(2), message(3), telemetry(4), telemetry(5)]
       |> Enum.reduce(Digest.new("live-7", 0, context), fn entry, acc ->
         Digest.add(acc, %{"events" => [entry], "next_cursor" => entry["receipt"], "gaps" => []})
       end)
-      |> Digest.finish(nil, "shop@host")
+      |> then(fn acc ->
+        Insider.Live.Command.within(:observer, fn -> Digest.finish(acc, nil, "shop@host") end)
+      end)
 
     kinds = Enum.map(digest["hints"], & &1["kind"])
 

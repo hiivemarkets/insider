@@ -53,7 +53,13 @@ defmodule Insider.Live.SignalTest do
     assert marked["text"] =~
              ~r/^Marked 1 anomaly normal for this session at \d\d:\d\d \(window since receipt 0\):\n/
 
-    assert marked["text"] =~ "mix insider.live baseline \"${N[@]}\" --session #{id} --clear"
+    assert marked["text"] =~ ~s|clear with: Insider.Live.baseline("#{id}", %{"clear" => true})|
+
+    # Through the observer, the same baseline names its command line.
+    assert {:ok, %{"text" => observed}} =
+             Insider.Live.Observed.call(:baseline, [id, %{"since" => 0, "human" => true}])
+
+    assert observed =~ "clear with: mix insider.live baseline \"${N[@]}\" --session #{id} --clear"
 
     assert {:ok, digest} = Live.digest(id, %{"since" => 0, "human" => true})
     assert digest["anomalies"] == []

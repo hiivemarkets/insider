@@ -417,7 +417,7 @@ mix insider.live marks "${N[@]}" --session SESSION_ID --human
 - the `mark`: `index`, `label`, `label_truncated`, `reader`, `at`, and `cursor` (the newest receipt when the mark was made).
 - whether its `live.mark` event was `recorded`, with the `reason` when not.
 - the number of `marks` the session keeps.
-- `next`: the command that reads since the mark.
+- `next`: what reads since the mark. Called in the node, it is the Elixir call, such as `Insider.Live.digest("live-…", %{"human" => true, "since" => "mark"})`; through the observer, it is the command line `digest "${N[@]}" --session … --since-mark --human` in the form you ran.
 
 A mark renews the lease. A stopped session takes no new mark.
 

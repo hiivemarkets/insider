@@ -247,6 +247,12 @@ defmodule Insider.Lab.Live.Observer do
   defp erpc_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp erpc_reason(_reason), do: "other"
 
+  # An operation called through `Insider.Live.Observed` is named as the
+  # `Insider.Live` function it runs.
+  defp describe_mfa(Insider.Live.Observed, :call, [function, arguments])
+       when is_atom(function) and is_list(arguments),
+       do: describe_mfa(Insider.Live, function, arguments)
+
   defp describe_mfa(module, function, arguments),
     do: "#{inspect(module)}.#{function}/#{length(arguments)}"
 end

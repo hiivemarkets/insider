@@ -21,6 +21,19 @@ defmodule Insider.Live do
   `Insider.Live.JSON` returns the same
   results as canonical JSON.
 
+  Arguments are positional, with the options map last:
+  `events_since(session_id, cursor, options)`. An options map given in a
+  positional argument's place, such as
+  `events_since(id, %{"cursor" => 4, "limit" => 100})`, is refused before
+  anything runs, with `"hint"`, the corrected call.
+
+  The commands a result suggests (a mark's `"next"`, a handoff's
+  `"resume"`, each hint's and anomaly's `"command"`, and the `Next:` lines
+  of a human `"text"`) are the Elixir calls to run in the node, through the
+  module that was called, such as
+  `Insider.Live.digest("live-1", %{"since" => "mark", "human" => true})`.
+  Through the Lab observer they are its command lines instead.
+
   An agent should start with `welcome/1`: by default an agent quick start
   (the steps, the core observer commands, and symptom recipes), and with
   `%{"full" => true}` a document generated from this code that lists every
@@ -36,6 +49,7 @@ defmodule Insider.Live do
   alias Insider.Collector.Admission
   alias Insider.Live.Anomalies
   alias Insider.Live.Changes
+  alias Insider.Live.Command
   alias Insider.Live.Mutations
   alias Insider.Collector.Otel
   alias Insider.Live.Disclosure
@@ -50,6 +64,7 @@ defmodule Insider.Live do
   alias Insider.Live.Owner
   alias Insider.Live.Reports
   alias Insider.Live.Trends
+  alias Insider.Live.Usage
   alias Insider.Live.Timeline
   alias Insider.Live.TimelineScan
   alias Insider.Live.View
@@ -379,11 +394,23 @@ defmodule Insider.Live do
   complete when it reaches its snapshot boundary: `"upto"` when given, else
   the newest receipt when it began. Every batch reports `"filtered"` counts.
   Pass the returned `"next_cursor"` to the next call.
+
+  The cursor is the second argument and the options map the third. An
+  options map in the cursor's place, such as
+  `events_since(id, %{"cursor" => 4, "limit" => 100})`, is refused with
+  `invalid_cursor`, a message naming this signature, and `"hint"`, the
+  corrected call: `Insider.Live.events_since(id, 4, %{"limit" => 100})`.
+
+  A batch that shows a crash or exception carries `"hints"`, each with its
+  `"command"`: the `amend/2` call with its `"options"` when called in the
+  node, the observer command when the Lab observer called.
   """
   @spec events_since(String.t(), non_neg_integer() | String.t(), map()) :: result()
   def events_since(session_id, cursor, options \\ %{}) do
-    {:events_since, session_id, cursor, options}
-    |> call(@call_timeout_ms)
+    with :ok <- usable(:events_since, [session_id, cursor, options]),
+         {:ok, batch} <- call({:events_since, session_id, cursor, options}, @call_timeout_ms) do
+      {:ok, Map.replace_lazy(batch, "hints", &Hints.in_form(&1, session_id))}
+    end
     |> tracked("events_since")
   end
 
@@ -401,17 +428,25 @@ defmodule Insider.Live do
   it), its time, label and reader, and is recorded as a `live.mark` event
   (`"recorded"` says whether; views never hide it). A session keeps its
   newest `bounds.marks_max` marks, through amendments and after a stop.
-  `"next"` is the command to read since it. It renews the lease.
+  `"next"` is the call to read since it: in the node,
+  `Insider.Live.digest(id, %{"since" => "mark", "human" => true})`; for the
+  Lab observer, its `digest --since-mark --human` command. It renews the
+  lease.
   """
   @spec mark(String.t(), map()) :: result()
   def mark(session_id, options) do
-    with {:ok, request} <- Options.mark(options),
+    with :ok <- usable(:mark, [session_id, options]),
+         {:ok, request} <- Options.mark(options),
          {:ok, marked} <- call({:mark, session_id, request}, @record_timeout_ms) do
       {:ok,
        Map.put(
          marked,
          "next",
-         "mix insider.live digest \"${N[@]}\" --session #{session_id} --since-mark --human"
+         Command.pick(
+           "mix insider.live digest \"${N[@]}\" --session #{session_id} --since-mark --human",
+           :digest,
+           [session_id, %{"since" => "mark", "human" => true}]
+         )
        )}
     end
     |> tracked("mark")
@@ -425,7 +460,8 @@ defmodule Insider.Live do
   """
   @spec marks(String.t(), map()) :: result()
   def marks(session_id, options \\ %{}) do
-    with {:ok, %{human: human}} <- Options.marks(options) do
+    with :ok <- usable(:marks, [session_id, options]),
+         {:ok, %{human: human}} <- Options.marks(options) do
       call({:marks, session_id, human}, @control_timeout_ms)
     end
     |> tracked("marks")
@@ -464,8 +500,12 @@ defmodule Insider.Live do
   short plain-text summary for the developer.
   """
   @spec digest(String.t(), map()) :: result()
-  def digest(session_id, options \\ %{}),
-    do: session_id |> read_digest(options) |> tracked("digest")
+  def digest(session_id, options \\ %{}) do
+    with :ok <- usable(:digest, [session_id, options]) do
+      read_digest(session_id, options)
+    end
+    |> tracked("digest")
+  end
 
   # One deadline, set before anything is read, bounds the `latest-N` lookup,
   # every read, and then the session's hint context (its configuration and
@@ -651,7 +691,8 @@ defmodule Insider.Live do
   """
   @spec trace(String.t(), String.t(), map()) :: result()
   def trace(session_id, trace_id, options \\ %{}) do
-    with {:ok, parsed} <- Options.trace(trace_id, options),
+    with :ok <- usable(:trace, [session_id, trace_id, options]),
+         {:ok, parsed} <- Options.trace(trace_id, options),
          {:ok, reading, view} <- reading(session_id, parsed),
          {:ok, kept} <- trace_retention(session_id, parsed, reading),
          {:ok, scan, ending} <- scan_session(session_id, reading) do
@@ -735,7 +776,8 @@ defmodule Insider.Live do
   """
   @spec timeline(String.t(), map()) :: result()
   def timeline(session_id, options) do
-    with {:ok, parsed} <- Options.timeline(options),
+    with :ok <- usable(:timeline, [session_id, options]),
+         {:ok, parsed} <- Options.timeline(options),
          {:ok, since} <- since_mark(session_id, parsed.since),
          {:ok, reading, view} <- reading(session_id, parsed),
          {:ok, scan, ending} <- scan_session(session_id, reading, since_floor(since)) do
@@ -759,7 +801,8 @@ defmodule Insider.Live do
   """
   @spec mutations(String.t(), map()) :: result()
   def mutations(session_id, options \\ %{}) do
-    with {:ok, parsed} <- Options.mutations(options),
+    with :ok <- usable(:mutations, [session_id, options]),
+         {:ok, parsed} <- Options.mutations(options),
          {:ok, reading, view} <- reading(session_id, parsed),
          filters = if(parsed.id, do: [id: parsed.id], else: []),
          {:ok, kept} <- call({:mutations, session_id, filters, reading}, @control_timeout_ms) do
@@ -800,7 +843,8 @@ defmodule Insider.Live do
   """
   @spec changes(String.t(), map()) :: result()
   def changes(session_id, options \\ %{}) do
-    with {:ok, parsed} <- Options.changes(options),
+    with :ok <- usable(:changes, [session_id, options]),
+         {:ok, parsed} <- Options.changes(options),
          {:ok, reading, view} <- reading(session_id, parsed),
          {:ok, scan, ending} <- scan_session(session_id, reading),
          {:ok, kept} <- call({:mutations, session_id, [], reading}, @control_timeout_ms) do
@@ -921,7 +965,8 @@ defmodule Insider.Live do
   @spec trends(String.t(), map()) :: result()
   def trends(session_id, options \\ %{}) do
     result =
-      with {:ok, %{since: since, human: human, kinds: kinds, windows: windows} = parsed} <-
+      with :ok <- usable(:trends, [session_id, options]),
+           {:ok, %{since: since, human: human, kinds: kinds, windows: windows} = parsed} <-
              Options.trends(options),
            {:ok, since} <- since_mark(session_id, since),
            deadline = System.monotonic_time(:millisecond) + Options.digest_budget_ms(),
@@ -1024,7 +1069,8 @@ defmodule Insider.Live do
   """
   @spec baseline(String.t(), map()) :: result()
   def baseline(session_id, options \\ %{}) do
-    with {:ok, parsed} <- Options.baseline(options) do
+    with :ok <- usable(:baseline, [session_id, options]),
+         {:ok, parsed} <- Options.baseline(options) do
       session_id |> put_baseline(parsed) |> baseline_text(session_id, parsed)
     end
     |> tracked("baseline")
@@ -1119,7 +1165,12 @@ defmodule Insider.Live do
             ] ++
               [
                 "Later digests and status hide them unless one reaches 10x its rate; see them with " <>
-                  "digest --show-baseline, clear with: mix insider.live baseline \"${N[@]}\" --session #{session_id} --clear"
+                  "digest --show-baseline, clear with: " <>
+                  Command.pick(
+                    "mix insider.live baseline \"${N[@]}\" --session #{session_id} --clear",
+                    :baseline,
+                    [session_id, %{"clear" => true}]
+                  )
               ],
             "\n"
           )
@@ -1144,8 +1195,12 @@ defmodule Insider.Live do
   drain it. Stopping an ended session returns its record again.
   """
   @spec stop(String.t(), map()) :: result()
-  def stop(session_id, options \\ %{}),
-    do: {:stop, session_id, options} |> call(@stop_timeout_ms) |> tracked("stop")
+  def stop(session_id, options \\ %{}) do
+    with :ok <- usable(:stop, [session_id, options]) do
+      call({:stop, session_id, options}, @stop_timeout_ms)
+    end
+    |> tracked("stop")
+  end
 
   @doc """
   Changes a running session's recording options without losing its
@@ -1168,7 +1223,8 @@ defmodule Insider.Live do
   @spec amend(String.t(), map()) :: result()
   def amend(session_id, options) do
     result =
-      with :ok <- prefix_allowed(options),
+      with :ok <- usable(:amend, [session_id, options]),
+           :ok <- prefix_allowed(options),
            {:ok, options, prefixes} <- Discovery.expand_prefixes(options),
            {:ok, amended} <- call({:amend, session_id, options}, @amend_timeout_ms) do
         {:ok, Map.put(amended, "telemetry_event_prefixes", prefixes)}
@@ -1198,8 +1254,12 @@ defmodule Insider.Live do
     id = status["session_id"]
 
     resume =
-      Enum.map(status["readers"], fn reader ->
-        "mix insider.live events \"${N[@]}\" --session #{id} --cursor #{reader["cursor"]} --reader #{reader["name"]}"
+      Enum.map(status["readers"], fn %{"cursor" => cursor, "name" => name} ->
+        Command.pick(
+          "mix insider.live events \"${N[@]}\" --session #{id} --cursor #{cursor} --reader #{name}",
+          :events_since,
+          [id, cursor, %{"reader" => name}]
+        )
       end)
 
     %{
@@ -1227,7 +1287,11 @@ defmodule Insider.Live do
       "resume" => %{
         "observer" => resume,
         "join" =>
-          "mix insider.live events \"${N[@]}\" --session #{id} --cursor latest --reader NAME",
+          Command.pick(
+            "mix insider.live events \"${N[@]}\" --session #{id} --cursor latest --reader NAME",
+            :events_since,
+            [id, "latest", %{"reader" => "NAME"}]
+          ),
         "note" =>
           "Continue from a reader's cursor with your own --reader name; recording options are shared by every reader, views are yours."
       }
@@ -1339,6 +1403,15 @@ defmodule Insider.Live do
   @spec reports() :: result()
   def reports do
     with :ok <- allowed(), do: queue_result(Reports.list())
+  end
+
+  # An options map given in a positional argument's place is refused
+  # before anything runs (`Insider.Live.Usage`).
+  defp usable(function, arguments) do
+    case Usage.misplaced(function, arguments) do
+      nil -> :ok
+      error -> {:error, error}
+    end
   end
 
   defp allowed do

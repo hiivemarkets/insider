@@ -228,7 +228,10 @@ defmodule Insider.Live.CallsOptions do
   defp results(name) when is_binary(name) and is_map_key(@results, name),
     do: {:ok, Map.fetch!(@results, name)}
 
-  defp results(_name), do: invalid("calls_results")
+  defp results(_name) do
+    accepted = @results |> Map.keys() |> Enum.sort()
+    {:error, Error.new("invalid_options", %{"field" => "calls_results", "accepted" => accepted})}
+  end
 
   defp bounded(options, key, %{"default" => default, "min" => min, "max" => max}) do
     case Map.get(options, key, default) do
