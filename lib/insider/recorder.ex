@@ -437,7 +437,10 @@ defmodule Insider.Recorder do
       ids: table(:set),
       normal: table(:ordered_set),
       protected: table(:ordered_set),
-      indexes: table(:bag),
+      # One `{{key, receipt}}` row per index key of a retained entry, so an
+      # insert or delete never visits the other receipts under its key: a
+      # busy emitter's retained events all share one subject.
+      indexes: table(:ordered_set),
       rates: table(:set)
     }
 
@@ -781,7 +784,7 @@ defmodule Insider.Recorder do
           group = Config.group(handle.config, Jason.decode!(canonical)["source"])
           true = :ets.insert(handle.ids, {event_id, receipt, canonical, classification})
           true = :ets.insert(queue(handle, priority), {{group, receipt}})
-          Enum.each(index_keys, &:ets.insert(handle.indexes, {&1, receipt}))
+          Enum.each(index_keys, &:ets.insert(handle.indexes, {{&1, receipt}}))
           Map.update!(sources, group, fn {count, bytes} -> {count + 1, bytes + size} end)
       end)
 
@@ -1007,7 +1010,7 @@ defmodule Insider.Recorder do
         true = :ets.insert(handle.entries, entry)
         true = :ets.insert(handle.ids, {event.id, receipt, canonical, classification})
         true = :ets.insert(queue(handle, priority), {{group, receipt}})
-        Enum.each(index_keys, &:ets.insert(handle.indexes, {&1, receipt}))
+        Enum.each(index_keys, &:ets.insert(handle.indexes, {{&1, receipt}}))
 
         write_state!(handle, %{
           state
@@ -1158,7 +1161,7 @@ defmodule Insider.Recorder do
     :ets.delete(handle.entries, receipt)
     :ets.delete(handle.ids, event_id)
     :ets.delete(queue(handle, queue), {group, receipt})
-    Enum.each(index_keys, &:ets.delete_object(handle.indexes, {&1, receipt}))
+    Enum.each(index_keys, &:ets.delete(handle.indexes, {&1, receipt}))
     release_usage(state, group, size, byte_size(canonical))
   end
 

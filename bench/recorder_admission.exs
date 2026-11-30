@@ -21,12 +21,14 @@ events =
       source_instance_id: "recorder-benchmark",
       source_sequence: sequence,
       wall_time: nil,
-      subject: nil,
+      # A collector names its emitter, so a busy process's events share one
+      # subject; with its trace and operation they are three index keys.
+      subject: %{"namespace" => "process", "scope" => nil, "value" => "benchmark-emitter"},
       causality: %{
-        trace_id: nil,
+        trace_id: "benchmark-trace",
         span_id: nil,
         parent_event_id: nil,
-        logical_operation_id: nil,
+        logical_operation_id: "benchmark-operation",
         process_generation: nil
       },
       attributes: %{"field_set" => "benchmark/v1"},

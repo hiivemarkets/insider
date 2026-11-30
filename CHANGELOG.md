@@ -7,6 +7,27 @@ and releases follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Recorder admission no longer slows down as retained events pile up under
+  one subject, trace, or logical operation. Its index was an ETS bag keyed
+  by those values, and a bag's insert and delete walk every receipt already
+  stored under the key. A collector names its emitter as the subject, so a
+  single busy process put every retained event under one key, and each write
+  to a full Recorder cost time linear in its retained count. In the weekly
+  soak (20,000 retained events, one emitter) the Telemetry collector
+  recorded about 270 events per second and shed three quarters of a 1,000
+  per second stream. Draining its full inbox at an overload boundary then
+  outlasted the session's 5 s evidence bound, so the instrumented phase
+  failed with `phase_execution_failed`, and its long scheduler slices
+  delayed the synthetic host loop past a 10 ms tick
+  (`missed_scheduled_operations`). The index now keeps one `{key, receipt}`
+  row per key in an ordered set, so a write costs the same however many
+  retained events share its keys. The recorder admission benchmark now gives
+  its events a shared subject, trace, and operation, as a collector's are;
+  its p95 on the development host fell from 233 to 37 us per record (budget
+  50 us).
+
 ## [0.1.5] - 2026-11-30
 
 A patch release for agents that call `Insider.Live` in the node, through
