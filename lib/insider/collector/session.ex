@@ -1808,6 +1808,7 @@ defmodule Insider.Collector.Session do
       no_reserved_keys?(Keyword.get(options, :poller_options, []), [
         :authority,
         :boot_id,
+        :clock,
         :clock_id,
         :environment,
         :protected_target_policy,

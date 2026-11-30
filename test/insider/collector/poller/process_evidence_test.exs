@@ -103,7 +103,8 @@ defmodule Insider.Collector.Poller.ProcessEvidenceTest do
   # A scan whose every process_info answer costs `@step_us`, as on a node
   # whose processes are busy: each answer waits for its target to be
   # scheduled. Its clock starts at the poller's, which set the scan's
-  # deadlines, so the slowness is deterministic.
+  # deadlines, so the slowness is deterministic. A poller on the node's clock
+  # passes none, as `Processes.top/2` then reads that clock itself.
   defmodule SlowScanProvider do
     @behaviour Insider.Collector.Poller.Provider
 
@@ -122,7 +123,7 @@ defmodule Insider.Collector.Poller.ProcessEvidenceTest do
     # nothing behind whether it completes or its worker is killed.
     @impl true
     def process_top(previous, options) do
-      start = options.clock.()
+      start = Map.get(options, :clock, fn -> System.monotonic_time(:microsecond) end).()
       steps = :counters.new(1, [])
 
       clock = fn ->

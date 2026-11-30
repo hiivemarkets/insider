@@ -81,6 +81,36 @@ defmodule Insider.Collector.SessionTest do
     refute Enum.any?(:logger.get_primary_config().filters, fn {id, _} -> id == :insider_logger end)
   end
 
+  test "a host cannot substitute the Poller's clock" do
+    {:ok, host_policy} = HostPolicy.new(host_protected_targets: [self()])
+
+    poller_options = [
+      initial_delay_ms: 60_000,
+      interval_ms: 60_000,
+      targets: [self()],
+      provider: SessionProvider
+    ]
+
+    options = options("session-poller-clock", [:poller])
+
+    {:ok, handle} =
+      Session.start(host_policy, Keyword.put(options, :poller_options, poller_options))
+
+    assert {:ok, _receipt} = Session.stop(handle)
+
+    assert {:error, :invalid_options} =
+             Session.start(
+               host_policy,
+               Keyword.put(
+                 options,
+                 :poller_options,
+                 poller_options ++ [clock: Insider.Test.PollerClock]
+               )
+             )
+
+    assert [] = DynamicSupervisor.which_children(Insider.Collector.Session.Supervisor)
+  end
+
   test "startup failures roll back every previously owned component without taking a foreign filter" do
     {:ok, host_policy} = HostPolicy.new(host_protected_targets: [])
     :ok = :logger.add_primary_filter(:insider_logger, {&__MODULE__.passthrough/2, %{}})
