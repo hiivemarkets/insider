@@ -10,6 +10,7 @@ defmodule Insider.LiveTest do
   alias Insider.Event.Canonical
   alias Insider.Live
   alias Insider.Live.Environment
+  alias Insider.Test.LiveTick
 
   defmodule Backlog do
     use GenServer
@@ -654,6 +655,9 @@ defmodule Insider.LiveTest do
     end
   end
 
+  # The push tick is held (`Insider.Test.LiveTick`), so the read is what
+  # revokes; a tick queued ahead of it would revoke first and the read
+  # would find no active session to report.
   test "a host environment change revokes the active session and denies observation" do
     parent = self()
     assert {:ok, %{"session_id" => id}} = Live.start(@telemetry)
@@ -662,6 +666,7 @@ defmodule Insider.LiveTest do
     assert {:ok, _subscription} = Live.subscribe(id, relay)
     :telemetry.execute(@tick, %{count: 1}, %{})
 
+    LiveTick.hold()
     Application.put_env(:insider, :environment, :production)
 
     assert {:error, %{"code" => "environment_denied", "allowed" => false} = denied} =
@@ -697,6 +702,23 @@ defmodule Insider.LiveTest do
 
     assert_receive {:relayed, {:insider_live_events, ^id, batch}}, 2_000
     assert %{"state" => "revoked", "events" => []} = batch
+    assert %{"outcome" => "stopped"} = await_collector_receipt(handle)
+  end
+
+  # Keeping mutation and notable traces by default runs the tick without a
+  # subscriber; it observes the session, so it revokes it too.
+  test "a push tick revokes a session without subscribers when the environment is no longer allowed" do
+    assert {:ok, %{"session_id" => id}} = Live.start(@telemetry)
+    %{session: %{handle: handle, subscribers: subscribers}} = :sys.get_state(Insider.Live.Owner)
+    assert subscribers == %{}
+
+    Application.put_env(:insider, :environment, :production)
+
+    # `status` never revokes, so the tick is the only owner work that can.
+    assert_eventually(fn ->
+      match?({:ok, %{"state" => "revoked", "reason" => "environment_denied"}}, Live.status(id))
+    end)
+
     assert %{"outcome" => "stopped"} = await_collector_receipt(handle)
   end
 
@@ -1610,7 +1632,7 @@ defmodule Insider.LiveTest do
 
   test "the Poller names a backed-up process, watches it, and reports Insider's footprint apart" do
     {:ok, backlog} = GenServer.start(__MODULE__.Backlog, self(), name: __MODULE__.Backlog)
-    on_exit(fn -> Process.exit(backlog, :kill) end)
+    on_exit(fn -> Insider.Test.Names.kill(backlog) end)
     test = self()
     spawn(fn -> GenServer.call(backlog, {:block, test}, :infinity) end)
     assert_receive {:blocked, ^backlog}
@@ -1681,7 +1703,7 @@ defmodule Insider.LiveTest do
 
   test "the growing-mailbox recipe runs as written: digest, find the process, then amend to watch it" do
     {:ok, backlog} = GenServer.start(__MODULE__.Backlog, self(), name: __MODULE__.Backlog)
-    on_exit(fn -> Process.exit(backlog, :kill) end)
+    on_exit(fn -> Insider.Test.Names.kill(backlog) end)
     test = self()
     spawn(fn -> GenServer.call(backlog, {:block, test}, :infinity) end)
     assert_receive {:blocked, ^backlog}

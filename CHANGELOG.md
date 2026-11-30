@@ -7,6 +7,50 @@ and releases follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Recorder admission no longer slows down as retained events pile up under
+  one subject, trace, or logical operation. Its index was an ETS bag keyed
+  by those values, and a bag's insert and delete walk every receipt already
+  stored under the key. A collector names its emitter as the subject, so a
+  single busy process put every retained event under one key, and each write
+  to a full Recorder cost time linear in its retained count. In the weekly
+  soak (20,000 retained events, one emitter) the Telemetry collector
+  recorded about 270 events per second and shed three quarters of a 1,000
+  per second stream. Draining its full inbox at an overload boundary then
+  outlasted the session's 5 s evidence bound, so the instrumented phase
+  failed with `phase_execution_failed`, and its long scheduler slices
+  delayed the synthetic host loop past a 10 ms tick
+  (`missed_scheduled_operations`). The index now keeps one `{key, receipt}`
+  row per key in an ordered set, so a write costs the same however many
+  retained events share its keys. The recorder admission benchmark now gives
+  its events a shared subject, trace, and operation, as a collector's are;
+  its p95 on the development host fell from 233 to 37 us per record (budget
+  50 us).
+- Back-to-back `discover` calls, and back-to-back inspections (`process`,
+  `bin_leak`, `ports`, `alloc`), are no longer answered `busy` while
+  nothing runs. A call returned when its worker replied, but the worker
+  held its slot until it exited a moment later, so a caller's next calls
+  could find both slots held by workers that had already finished. A call
+  now waits for its worker to exit until its own deadline; a worker still
+  there then (or late with its reply) is killed and awaited for at most
+  500 ms more, so a call returns within its deadline plus 500 ms. Only a
+  killed worker not gone by then can leave its slot held for a moment
+  after the call answers.
+- An observer command (`mix insider.live`, `insider-lab live` with
+  `--node`) now returns only once its VM is no longer a node. It stopped
+  distribution but returned as soon as `:net_kernel.stop/0` did, which can
+  be before the runtime clears `node()`, so in a VM that runs several
+  commands, such as a test calling `Insider.Lab.Live.CLI.run/3`, the
+  command could return still distributed, and the next one fail with
+  `distribution_unavailable` (`already_distributed`). The observer now
+  waits for the runtime's `nodedown` for its own node, for at most
+  `--timeout-ms`. If distribution does not stop by then, or
+  `:net_kernel.stop/0` fails, the command fails with the new observer error
+  `distribution_cleanup_failed` (exit 1, `details.stage` and
+  `details.reason`) instead of printing its result as if it had stopped
+  cleanly; before, a failed stop was ignored.
+
 ## [0.1.5] - 2026-11-30
 
 A patch release for agents that call `Insider.Live` in the node, through

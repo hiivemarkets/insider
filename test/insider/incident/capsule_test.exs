@@ -18,6 +18,7 @@ defmodule Insider.Incident.CapsuleTest do
   alias Insider.Recorder
   alias Insider.Recorder.Classification
   alias Insider.Redaction.Policy
+  alias Insider.Test.PollerClock
 
   defmodule MailboxProvider do
     @behaviour Poller.Provider
@@ -839,24 +840,23 @@ defmodule Insider.Incident.CapsuleTest do
 
     {:ok, handle} = Recorder.handle(recorder)
 
+    # On `PollerClock` the test runs exactly three cycles, and each probe
+    # reports its sample however late the runtime schedules its worker.
     {:ok, poller} =
       Poller.start_link(handle,
         authority: "test-policy",
         boot_id: "boot-a",
+        clock: PollerClock,
         clock_id: "monotonic-us",
         initial_delay_ms: 0,
-        interval_ms: 10,
         source_instance_id: "poller-a",
         targets: [samples],
-        provider: MailboxProvider,
-        probe_timeout_ms: 100,
-        cleanup_timeout_ms: 10,
-        cycle_timeout_ms: 110
+        provider: MailboxProvider
       )
 
-    assert_eventually(fn ->
-      match?({:ok, %{cycles_completed: completed}} when completed >= 3, Poller.status(poller))
-    end)
+    for _cycle <- 1..3, do: PollerClock.fire(poller, :scheduled_poll)
+    # The poller schedules the next cycle once the third has ended.
+    PollerClock.next_timer(poller, :scheduled_poll)
 
     GenServer.stop(poller)
 
@@ -875,7 +875,10 @@ defmodule Insider.Incident.CapsuleTest do
       |> Enum.filter(&(&1.event.source == "poller" and &1.event.kind == "process_sample"))
       |> Enum.sort_by(& &1.receipt)
 
-    {:ok, detector} = MailboxGrowth.new(sample_count: 3, window_ms: 1_000)
+    # The window is checked against the Recorder's receipt times, which the
+    # runtime's scheduling decides. The capsule, not the window, is under
+    # test, so the window holds the three samples however far apart.
+    {:ok, detector} = MailboxGrowth.new(sample_count: 3, window_ms: 60_000)
 
     {_detector, [{:finding, finding}]} =
       Enum.reduce(process_entries, {detector, []}, fn entry, {detector, outputs} ->
@@ -979,17 +982,6 @@ defmodule Insider.Incident.CapsuleTest do
   defp reclassified_entry(entry, event, policy) do
     {:ok, classification} = Classification.new(event, entry.classification.sensitivity, policy)
     %{entry | event: event, classification: classification}
-  end
-
-  defp assert_eventually(assertion, attempts \\ 1_000)
-  defp assert_eventually(assertion, 0), do: assert(assertion.())
-
-  defp assert_eventually(assertion, attempts) do
-    if assertion.() do
-      :ok
-    else
-      receive after: (1 -> assert_eventually(assertion, attempts - 1))
-    end
   end
 
   defp assemble(fixture, overrides \\ []) do

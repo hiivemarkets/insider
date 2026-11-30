@@ -11,6 +11,7 @@ defmodule Insider.Detectors.MailboxGrowthTest do
   alias Insider.Finding
   alias Insider.Identity.Subject
   alias Insider.Recorder
+  alias Insider.Test.PollerClock
 
   test "state schema keeps its bounded default stores empty" do
     default = apply(State, :__struct__, [])
@@ -457,33 +458,33 @@ defmodule Insider.Detectors.MailboxGrowthTest do
 
     {:ok, handle} = Recorder.handle(recorder)
 
+    # On `PollerClock` the test runs exactly three cycles, and each probe
+    # reports its sample however late the runtime schedules its worker.
     {:ok, poller} =
       Poller.start_link(handle,
         authority: "mailbox-integration",
         boot_id: "boot-integration",
+        clock: PollerClock,
         clock_id: "monotonic-us",
         initial_delay_ms: 0,
-        interval_ms: 10,
         source_instance_id: "poller-integration",
         targets: [sample_agent],
-        provider: SequenceProvider,
-        probe_timeout_ms: 1_000,
-        cleanup_timeout_ms: 10,
-        cycle_timeout_ms: 2_000
+        provider: SequenceProvider
       )
 
-    assert_eventually(fn ->
-      match?({:ok, %{cycles_completed: completed}} when completed >= 3, Poller.status(poller))
-    end)
+    for _cycle <- 1..3, do: PollerClock.fire(poller, :scheduled_poll)
+    # The poller schedules the next cycle once the third has ended.
+    PollerClock.next_timer(poller, :scheduled_poll)
 
     GenServer.stop(poller)
     trigger = %{sample(10_000, 0, 0) | source: "agent", kind: "invariant_failed", subject: nil}
     assert {:ok, _freeze_id} = Recorder.freeze(handle, trigger)
     assert {:ok, snapshot} = Recorder.snapshot(handle)
 
-    # The three samples come from three poller cycles 10 ms apart, but on a
-    # loaded runner they spread past a 100 ms window and gave no finding.
-    # The claim is growth without reductions, so the window holds them all.
+    # The detector's window is checked against the Recorder's receipt times,
+    # which the runtime's scheduling decides: on a loaded runner three cycles
+    # spread past a 100 ms window and gave no finding. The claim is growth
+    # without reductions, so the window holds them all.
     {:ok, detector} = detector(window_ms: 60_000)
 
     {_detector, outputs} =
@@ -503,17 +504,6 @@ defmodule Insider.Detectors.MailboxGrowthTest do
     GenServer.stop(recorder)
     Agent.stop(sample_agent)
     outputs
-  end
-
-  defp assert_eventually(assertion, attempts \\ 1_000)
-  defp assert_eventually(assertion, 0), do: assert(assertion.())
-
-  defp assert_eventually(assertion, attempts) do
-    if assertion.() do
-      :ok
-    else
-      receive after: (1 -> assert_eventually(assertion, attempts - 1))
-    end
   end
 
   defp sample(sequence, queue, reductions, options \\ []) do

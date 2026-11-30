@@ -95,7 +95,7 @@ defmodule Insider.Live.DiscoveryTest do
   end
 
   setup do
-    Process.register(self(), :insider_discovery_test)
+    Insider.Test.Names.register_self(:insider_discovery_test)
 
     on_exit(fn ->
       Application.delete_env(:insider, :environment)
@@ -220,7 +220,8 @@ defmodule Insider.Live.DiscoveryTest do
         end
 
       assert {:error, %{"code" => "busy"}} = Live.discover()
-      Enum.each(holders, &send(&1, :stop))
+      # Killed and gone, so the next test's scan finds the slots free.
+      Enum.each(holders, &Insider.Test.Names.kill/1)
 
       for prefix <- [[], ["Shop"], ["a", "b", "c", "d", "e", "f", "g", "h"], "shop", [:shop]] do
         assert {:error, %{"code" => "invalid_options", "field" => "prefix"}} =

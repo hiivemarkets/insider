@@ -23,6 +23,7 @@ defmodule Insider.Collector.Poller do
 
   use GenServer
 
+  alias Insider.Collector.Poller.Clock
   alias Insider.Collector.Poller.Config
   alias Insider.Collector.Poller.Names
   alias Insider.Collector.Poller.Ports
@@ -117,6 +118,7 @@ defmodule Insider.Collector.Poller do
     with {:ok, protection} <-
            ProtectedTargets.bind_collector(config.protected_target_policy, config.recorder.pid) do
       state = %{
+        clock: resolve_clock(config.clock),
         config: %{config | protected_target_policy: protection},
         cycle: nil,
         cycle_sequence: 0,
@@ -204,7 +206,7 @@ defmodule Insider.Collector.Poller do
     state =
       state
       |> Map.put(:inflight, nil)
-      |> emit_result(inflight.probe, result, elapsed(inflight.started_at_us), "observed")
+      |> emit_result(inflight.probe, result, elapsed(state, inflight.started_at_us), "observed")
       |> advance_cycle()
 
     {:noreply, state}
@@ -217,12 +219,7 @@ defmodule Insider.Collector.Poller do
     Process.exit(inflight.worker, :kill)
     cleanup_token = make_ref()
 
-    cleanup_timer =
-      Process.send_after(
-        self(),
-        {:cleanup_timeout, cleanup_token},
-        cleanup_delay(state)
-      )
+    cleanup_timer = send_after(state, {:cleanup_timeout, cleanup_token}, cleanup_delay(state))
 
     inflight = %{
       inflight
@@ -247,7 +244,7 @@ defmodule Insider.Collector.Poller do
       |> emit_result(
         inflight.probe,
         {:error, :timeout},
-        elapsed(inflight.started_at_us),
+        elapsed(state, inflight.started_at_us),
         "observed"
       )
       |> advance_cycle()
@@ -275,7 +272,7 @@ defmodule Insider.Collector.Poller do
       |> emit_result(
         inflight.probe,
         {:error, :failed},
-        elapsed(inflight.started_at_us),
+        elapsed(state, inflight.started_at_us),
         "observed"
       )
       |> advance_cycle()
@@ -296,7 +293,7 @@ defmodule Insider.Collector.Poller do
       |> emit_result(
         inflight.probe,
         {:error, :timeout},
-        elapsed(inflight.started_at_us),
+        elapsed(state, inflight.started_at_us),
         "uncertain"
       )
 
@@ -324,7 +321,7 @@ defmodule Insider.Collector.Poller do
     cycle_sequence = state.cycle_sequence + 1
 
     cycle = %{
-      deadline_us: now_us() + state.config.cycle_timeout_ms * 1_000,
+      deadline_us: now_us(state) + state.config.cycle_timeout_ms * 1_000,
       footprint: %{},
       id: Integer.to_string(cycle_sequence, 36),
       probes: cycle_probes(state.config)
@@ -358,7 +355,7 @@ defmodule Insider.Collector.Poller do
   defp advance_cycle(%{mode: :quiescing} = state), do: truncate_cycle(state)
 
   defp advance_cycle(%{cycle: cycle} = state) do
-    if now_us() >= cycle.deadline_us do
+    if now_us(state) >= cycle.deadline_us do
       truncate_cycle(state)
     else
       [probe | _rest] = cycle.probes
@@ -404,7 +401,7 @@ defmodule Insider.Collector.Poller do
     token = make_ref()
     parent = self()
     provider = state.config.provider
-    started_at_us = now_us()
+    started_at_us = now_us(state)
     arguments = probe_arguments(state, probe, started_at_us, timeout_ms)
 
     {worker, monitor} =
@@ -419,7 +416,7 @@ defmodule Insider.Collector.Poller do
         [:link, :monitor]
       )
 
-    timeout_timer = Process.send_after(self(), {:probe_timeout, token}, timeout_ms)
+    timeout_timer = send_after(state, {:probe_timeout, token}, timeout_ms)
 
     inflight = %{
       cleanup_timer: nil,
@@ -442,7 +439,7 @@ defmodule Insider.Collector.Poller do
   end
 
   defp probe_timeout(state) do
-    remaining_ms = div(max(state.cycle.deadline_us - now_us(), 0), 1_000)
+    remaining_ms = div(max(state.cycle.deadline_us - now_us(state), 0), 1_000)
     available_ms = remaining_ms - state.config.cleanup_timeout_ms
 
     if available_ms >= 1 do
@@ -467,7 +464,9 @@ defmodule Insider.Collector.Poller do
 
   # A process scan stops scanning at 5/8 of its probe timeout and naming at
   # 7/8, so it returns what it reached before the timeout fires; the rest
-  # absorbs the answer it is waiting for when its deadline passes.
+  # absorbs the answer it is waiting for when its deadline passes. It reads
+  # the poller's clock, which set those deadlines: the scan's own default when
+  # that is the node's clock, so a production scan carries no closure.
   defp probe_arguments(state, :processes, started_at_us, timeout_ms) do
     budget_us = timeout_ms * 1_000
 
@@ -478,6 +477,7 @@ defmodule Insider.Collector.Poller do
         deadline_us: started_at_us + div(budget_us * 5, 8),
         names_deadline_us: started_at_us + div(budget_us * 7, 8)
       })
+      |> put_scan_clock(state.clock)
 
     [state.process_scan, options]
   end
@@ -491,6 +491,11 @@ defmodule Insider.Collector.Poller do
   defp probe_arguments(_state, :vm, _started_at_us, _timeout_ms), do: []
   defp probe_arguments(_state, {:watch, _name, pid}, _started_at_us, _timeout_ms), do: [pid]
   defp probe_arguments(_state, {:process, pid}, _started_at_us, _timeout_ms), do: [pid]
+
+  defp put_scan_clock(options, :default), do: options
+
+  defp put_scan_clock(options, clock),
+    do: Map.put(options, :clock, fn -> clock.monotonic_us() end)
 
   # Resolved for each scan, so a protected process that restarted since the
   # session began is still never read.
@@ -644,7 +649,7 @@ defmodule Insider.Collector.Poller do
 
   defp record_event(state, probe, attributes) do
     sequence = state.sequence + 1
-    observed = now_us()
+    observed = System.monotonic_time(:microsecond)
 
     monotonic_time =
       if state.last_event_time, do: max(observed, state.last_event_time + 1), else: observed
@@ -743,7 +748,7 @@ defmodule Insider.Collector.Poller do
 
   defp schedule(state, delay_ms) do
     token = make_ref()
-    timer = Process.send_after(self(), {:scheduled_poll, token}, delay_ms)
+    timer = send_after(state, {:scheduled_poll, token}, delay_ms)
     %{state | timer: {timer, token}}
   end
 
@@ -837,11 +842,25 @@ defmodule Insider.Collector.Poller do
     "poll-" <> Base.encode16(digest, case: :lower)
   end
 
-  defp now_us, do: System.monotonic_time(:microsecond)
-  defp elapsed(started_at_us), do: max(now_us() - started_at_us, 0)
+  # The node's clock is resolved to `:default` once, in `init/1`, so the
+  # production poller reads time and arms timers directly; only a substituted
+  # clock (a test's) is dispatched to.
+  defp resolve_clock(Clock), do: :default
+  defp resolve_clock(clock), do: clock
+
+  defp now_us(%{clock: :default}), do: System.monotonic_time(:microsecond)
+  defp now_us(%{clock: clock}), do: clock.monotonic_us()
+
+  defp elapsed(state, started_at_us), do: max(now_us(state) - started_at_us, 0)
+
+  defp send_after(%{clock: :default}, message, delay_ms),
+    do: Process.send_after(self(), message, delay_ms)
+
+  defp send_after(%{clock: clock}, message, delay_ms),
+    do: clock.send_after(self(), message, delay_ms)
 
   defp cleanup_delay(state) do
-    remaining_us = max(state.cycle.deadline_us - now_us(), 1)
+    remaining_us = max(state.cycle.deadline_us - now_us(state), 1)
     min(state.config.cleanup_timeout_ms, max(div(remaining_us + 999, 1_000), 1))
   end
 

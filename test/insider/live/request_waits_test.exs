@@ -5,6 +5,7 @@ defmodule Insider.Live.RequestWaitsTest do
   @moduletag :capture_log
 
   alias Insider.Live
+  alias Insider.Test.LiveTick
 
   @server [:bandit, :request, :stop]
   @handler [:phoenix, :endpoint, :stop]
@@ -124,10 +125,13 @@ defmodule Insider.Live.RequestWaitsTest do
     assert status["lease_remaining_ms"] < before
   end
 
-  # Status observes. It never ends or revokes a session.
+  # Status observes. It never ends or revokes a session. The owner's push
+  # tick does revoke it in a denied environment (it observes too), so it is
+  # held: the status calls are then the only owner work after the change.
   test "status in a denied environment neither revokes the session nor claims anomalies" do
     id = start()
     request(3_100, 5, "Mozilla/5.0")
+    LiveTick.hold()
     Application.put_env(:insider, :environment, :production)
 
     assert {:ok, status} = Live.status(id)

@@ -560,6 +560,40 @@ defmodule Insider.RecorderTest do
     assert status.counters.offered == status.counters.accepted + accounted
   end
 
+  # A collector names its emitter as the subject, so a busy process's
+  # retained events all share one subject, trace, and operation. An index
+  # that keeps a shared key's receipts under that one ETS key (a bag) walks
+  # all of them on every insert and delete, so each admission costs time
+  # linear in the retained count. Each `{key, receipt}` row must stand alone
+  # under its own ETS key. bench/recorder_admission.exs measures the cost.
+  test "the index keeps one row per key and receipt, so a shared key accumulates nothing" do
+    handle = start_recorder(max_events: 3, post_trigger_ms: 0)
+
+    for sequence <- 1..5, do: assert(:ok = Recorder.record(handle, event(sequence)))
+
+    shared = event(1)
+
+    keys = [
+      {:subject, shared.subject},
+      {:logical_operation, shared.causality.logical_operation_id},
+      {:trace, shared.causality.trace_id}
+    ]
+
+    assert :ets.info(handle.indexes, :type) not in [:bag, :duplicate_bag]
+
+    rows = :ets.tab2list(handle.indexes)
+    assert Enum.all?(rows, fn row -> :ets.lookup(handle.indexes, elem(row, 0)) == [row] end)
+
+    # Exactly the retained receipts 3..5 under each shared key; the two
+    # evicted ones left no row behind.
+    assert rows |> Enum.map(&elem(&1, 0)) |> Enum.sort() ==
+             Enum.sort(for key <- keys, receipt <- 3..5, do: {key, receipt})
+
+    assert {:ok, status} = Recorder.status(handle)
+    assert status.index_entries == 9
+    assert status.counters.evicted == 2
+  end
+
   # Two writers admitting at the same moment used to lose one write
   # to the admission lock as `:contended`.
   test "concurrent writers at sustained load lose nothing to the admission lock" do
